@@ -1,418 +1,554 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { onScreen, scrollable } from '../../../test/dom';
-import { fakeGitLab, fakeWindow } from '../../../test/page';
-import type { ReloadMarker } from '../../core/session';
-import { TIMING } from '../../core/timing';
-import { NOTHING_NEW, type CheckReply, type ToBackground } from '../messages';
+import { fakeWindow } from '../../../test/page';
+import type { Fingerprint } from '../../core/fingerprint';
+import type { Read, ReadReply } from '../messages';
 import { startContentScript } from './content';
 
 const ORIGIN = 'https://gitlab.example.com';
-const MR_PAGE = '/g/p/-/merge_requests/1';
+const MR = '/g/p/-/merge_requests/1';
+const NOTE = 'gitlab-quiet-refresh:note';
+const LOADED = { pipeline: '1:running', updatedAt: 'a' };
+const CHANGED = { pipeline: '1:success', updatedAt: 'a' };
 
-function setup(path = MR_PAGE, marker: ReloadMarker | null = null) {
-  const gitlab = fakeGitLab({});
-  const page = fakeWindow(`${ORIGIN}${path}`, gitlab);
-  const state = {
-    check: { ...NOTHING_NEW },
-    held: null as Promise<void> | null,
+const answer = (fingerprint: Fingerprint): ReadReply => ({
+  kind: 'read',
+  fingerprint,
+});
+const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+let stop: AbortController;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 10_000_000 });
+  vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+  stop = new AbortController();
+});
+
+afterEach(() => {
+  stop.abort();
+  vi.useRealTimers();
+});
+
+function setup(path = MR) {
+  const page = fakeWindow(`${ORIGIN}${path}`);
+  const gitlab = { says: answer(LOADED) };
+  const read = vi.fn<Read>(() => Promise.resolve(gitlab.says));
+  const append = (tag: string, className = '') => {
+    const element = page.doc.createElement(tag);
+    element.className = className;
+    page.doc.body.append(onScreen(element));
+    return element;
   };
-  const send = vi.fn(async (message: ToBackground): Promise<unknown> => {
-    if (state.held) await state.held;
-    if (message.type === 'hello') return { reload: marker };
-    if (message.type === 'check') return state.check;
-    return undefined;
-  });
-  const sent = (type: ToBackground['type']) =>
-    send.mock.calls
-      .filter(([message]) => message.type === type)
-      .map(([m]) => m);
-  const draft = (text: string) => {
-    const field = page.doc.createElement('textarea');
-    field.value = text;
-    page.doc.body.append(onScreen(field));
-    return field;
-  };
-  const banner = () =>
-    page.doc.getElementById('gl-live-refresh')?.shadowRoot ?? null;
   return {
     page,
-    send,
-    sent,
-    draft,
-    banner,
-    start: () => startContentScript(page.win, send, TIMING),
-    answer(check: Partial<CheckReply>) {
-      state.check = { ...NOTHING_NEW, ...check };
+    gitlab,
+    read,
+    reload: page.location.reload,
+    start: async () => {
+      startContentScript(page.win, read, stop.signal);
+      await advance(0);
     },
-    hold() {
-      let release: () => void = () => undefined;
-      state.held = new Promise((resolve) => {
-        release = () => {
-          state.held = null;
-          resolve();
-        };
-      });
-      return release;
+    draft(text: string) {
+      const field = append('textarea') as HTMLTextAreaElement;
+      field.value = text;
+      return field;
+    },
+    alert() {
+      append('div', 'gl-alert').textContent = 'Something went wrong';
+    },
+    leave() {
+      page.setHidden(true);
+      page.doc.dispatchEvent(new Event('visibilitychange'));
+    },
+    comeBack() {
+      page.setHidden(false);
+      page.doc.dispatchEvent(new Event('visibilitychange'));
+      page.dispatch('focus');
+      return advance(0);
     },
   };
 }
 
-const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-const urgent = () => ({ changed: ['pipeline'], lastMoveAt: Date.now() });
+// Holds the next read until it is answered by hand.
+function holdRead(read: ReturnType<typeof setup>['read']) {
+  let reply: (reply: ReadReply) => void = () => undefined;
+  read.mockReturnValueOnce(
+    new Promise((resolve) => {
+      reply = resolve;
+    }),
+  );
+  return async (value: ReadReply) => {
+    reply(value);
+    await advance(0);
+  };
+}
 
-beforeEach(() => {
-  vi.useFakeTimers({ now: 10_000_000 });
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-});
-
-describe('startContentScript', () => {
-  it('introduces the page to the background', async () => {
-    const { start, sent } = setup();
+describe('a page you are looking at', () => {
+  it('reads GitLab as it loads, then every 15 s', async () => {
+    const { start, read } = setup();
     await start();
-
-    expect(sent('hello')).toEqual([
-      {
-        type: 'hello',
-        page: expect.objectContaining({ type: 'mr', id: '1' }) as unknown,
-        url: `${ORIGIN}${MR_PAGE}`,
-        visible: true,
-        busy: false,
-      },
+    expect(read.mock.calls).toEqual([
+      [{ pathname: MR, search: '', fresh: true }],
     ]);
-  });
 
-  it('asks what changed shortly after load, then every 15 s', async () => {
-    const { start, sent } = setup();
-    await start();
-
-    await advance(1_500);
-    expect(sent('check')).toEqual([{ type: 'check', arriving: false }]);
-    await advance(15_000);
-    expect(sent('check')).toHaveLength(2);
-  });
-
-  it('reloads on an urgent change once you are idle, telling the background first', async () => {
-    const { start, answer, page, sent } = setup();
-    await start();
-    await advance(1_500);
-
-    answer(urgent());
-    await advance(15_000);
-    expect(sent('reloading')).toEqual([
-      { type: 'reloading', reason: 'changed: pipeline', manual: false },
-    ]);
-    expect(page.location.reload).toHaveBeenCalledOnce();
-    expect(
-      JSON.parse(page.session.getItem('gl-live-refresh:scroll') ?? 'null'),
-    ).toEqual({
-      url: `${ORIGIN}${MR_PAGE}`,
-      selector: null,
-      top: 0,
-    });
-  });
-
-  it('reloads even when the background cannot be told', async () => {
-    const { start, answer, page, send } = setup();
-    await start();
-    answer(urgent());
-    send.mockImplementation((message) =>
-      message.type === 'reloading'
-        ? Promise.reject(new Error('gone'))
-        : Promise.resolve({ ...NOTHING_NEW, ...urgent() }),
+    await advance(14_000);
+    expect(read).toHaveBeenCalledOnce();
+    await advance(1_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fresh: false }),
     );
-
-    await advance(16_500);
-    expect(page.location.reload).toHaveBeenCalledOnce();
   });
 
-  it('holds an edit until it settled, asking the background meanwhile', async () => {
-    const { start, answer, page, sent } = setup();
+  it('refreshes once when something changed', async () => {
+    const { start, gitlab, reload } = setup();
     await start();
-    answer({ changed: ['updatedAt'], lastMoveAt: Date.now() + 10_000 });
-
-    await advance(16_500);
-    await advance(15_000);
-    expect(page.location.reload).not.toHaveBeenCalled();
-    expect(sent('check')).toHaveLength(3);
+    gitlab.says = answer(CHANGED);
 
     await advance(15_000);
-    expect(page.location.reload).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+    await advance(10 * 60_000);
+    expect(reload).toHaveBeenCalledOnce();
   });
 
-  it('waits on your unsent text with the background answer in hand', async () => {
-    const { start, answer, page, sent, draft, banner } = setup();
+  it('never refreshes while nothing changes', async () => {
+    const { start, reload } = setup();
+    await start();
+    await advance(60 * 60_000);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('waits until you have been idle for 8 s, then reads again and refreshes', async () => {
+    const { start, gitlab, page, reload, read } = setup();
+    await start();
+    gitlab.says = answer(CHANGED);
+    for (let i = 0; i < 60; i += 1) {
+      page.dispatch('scroll');
+      await advance(1_000);
+    }
+    expect(reload).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledOnce();
+
+    await advance(8_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('puts nothing on the page while it waits', async () => {
+    const { start, gitlab, page, draft } = setup();
+    draft('draft');
+    await start();
+    const before = page.doc.documentElement.outerHTML;
+    gitlab.says = answer(CHANGED);
+
+    await advance(5 * 60_000);
+    expect(page.doc.documentElement.outerHTML).toBe(before);
+  });
+
+  // The original asked its background to reload a tab that went quiet, and a
+  // page holding a draft goes quiet: https://github.com/TomyCesaille/gitlab-live-refresh/tree/v0.1.0
+  it('never refreshes over a draft, however long it sits there', async () => {
+    const { start, gitlab, reload, draft } = setup();
+    await start();
     const field = draft('half a comment');
-    await start();
-    answer(urgent());
-    await advance(16_500);
+    gitlab.says = answer(CHANGED);
 
-    expect(banner()?.querySelector('.detail')?.textContent).toBe(
-      'Reload waits: unsent text on the page.',
-    );
-    await advance(3_000);
-    expect(sent('check')).toHaveLength(1);
+    await advance(60 * 60_000);
+    expect(reload).not.toHaveBeenCalled();
 
     field.value = '';
     await advance(1_000);
-    expect(page.location.reload).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
   });
 
-  it('acknowledges the change when you dismiss the banner', async () => {
-    const { start, answer, page, sent, draft, banner } = setup();
-    const field = draft('draft');
+  it('checks for a draft again after GitLab answered', async () => {
+    const { start, reload, read, draft } = setup();
     await start();
-    answer(urgent());
-    await advance(16_500);
+    const reply = holdRead(read);
+    await advance(15_000);
+    const field = draft('typed meanwhile');
 
-    answer(NOTHING_NEW);
-    banner()!.querySelector<HTMLElement>('.dismiss')!.click();
+    await reply(answer(CHANGED));
+    expect(reload).not.toHaveBeenCalled();
+
     field.value = '';
-    await advance(20_000);
-
-    expect(sent('acknowledge')).toHaveLength(1);
-    expect(page.location.reload).not.toHaveBeenCalled();
+    read.mockResolvedValueOnce(answer(CHANGED));
+    await advance(1_000);
+    expect(reload).toHaveBeenCalledOnce();
   });
 
-  it('reloads on the banner button as a reload you asked for', async () => {
-    const { start, answer, sent, draft, banner } = setup();
-    draft('draft');
+  it('leaves the page alone when the change was taken back meanwhile', async () => {
+    const { start, gitlab, reload, draft } = setup();
     await start();
-    answer(urgent());
-    await advance(16_500);
+    const field = draft('draft');
+    gitlab.says = answer(CHANGED);
+    await advance(60_000);
 
-    banner()!.querySelector<HTMLElement>('.now')!.click();
-    expect(sent('reloading')).toEqual([
-      { type: 'reloading', reason: 'banner button', manual: true },
-    ]);
+    gitlab.says = answer(LOADED);
+    field.value = '';
+    await advance(60_000);
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it('backs off while the background cannot read GitLab', async () => {
-    const { start, answer, sent } = setup();
+  it('lets a burst of edits settle', async () => {
+    const { start, gitlab, reload } = setup();
     await start();
-    answer({ failed: true });
+    gitlab.says = answer({ ...LOADED, updatedAt: 'b' });
 
-    await advance(1_500);
-    expect(sent('check')).toHaveLength(1);
     await advance(15_000);
-    expect(sent('check')).toHaveLength(1);
-    await advance(15_000);
-    expect(sent('check')).toHaveLength(2);
-    await advance(15_000);
-    expect(sent('check')).toHaveLength(2);
-  });
-
-  it('never runs two checks at once', async () => {
-    const { start, sent, hold, page } = setup();
-    await start();
-
-    const release = hold();
-    await advance(1_500);
-    page.dispatch('focus');
-    await advance(0);
-    expect(sent('check')).toHaveLength(1);
-
-    release();
-    await advance(0);
-    expect(sent('check')).toHaveLength(2);
+    await advance(29_000);
+    expect(reload).not.toHaveBeenCalled();
+    await advance(1_000);
+    expect(reload).toHaveBeenCalledOnce();
   });
 });
 
-describe('startContentScript and the background tab', () => {
-  it('stops asking while the tab is in the background, saying what is on it', async () => {
-    const { start, page, sent, draft } = setup();
-    draft('draft');
+describe('a tab in the background', () => {
+  it('asks nothing and never refreshes while you are away', async () => {
+    const { start, gitlab, read, reload, leave } = setup();
     await start();
+    leave();
+    gitlab.says = answer(CHANGED);
 
-    page.setHidden(true);
-    page.doc.dispatchEvent(new Event('visibilitychange'));
-    await advance(60_000);
-
-    expect(sent('away')).toEqual([{ type: 'away', busy: true }]);
-    expect(sent('check')).toHaveLength(0);
+    await advance(60 * 60_000);
+    expect(read).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it('starts quiet when it loads in the background', async () => {
-    const { start, page, sent } = setup();
-    page.setHidden(true);
+  it('does not refresh when you left while GitLab was answering', async () => {
+    const { start, read, reload, leave } = setup();
     await start();
+    const reply = holdRead(read);
+    await advance(15_000);
+    leave();
 
-    await advance(60_000);
-    expect(sent('check')).toHaveLength(0);
+    await reply(answer(CHANGED));
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it('asks for a fresh answer the moment you come back, and reloads at once', async () => {
-    const { start, page, sent, answer } = setup();
-    page.setHidden(true);
+  it('refreshes the moment you come back to a stale page', async () => {
+    const { start, gitlab, page, read, reload, leave, comeBack } = setup();
     await start();
-    answer(urgent());
+    leave();
+    gitlab.says = answer(CHANGED);
+    await advance(60_000);
 
     page.dispatch('pointermove');
-    page.setHidden(false);
-    page.doc.dispatchEvent(new Event('visibilitychange'));
-    page.dispatch('focus');
-    await advance(0);
+    await comeBack();
+    expect(read).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fresh: true }),
+    );
+    expect(reload).toHaveBeenCalledOnce();
+  });
 
-    expect(sent('check')).toEqual([{ type: 'check', arriving: true }]);
-    expect(page.location.reload).toHaveBeenCalledOnce();
+  it('checks once when you come back to a page that is up to date', async () => {
+    const { start, read, reload, leave, comeBack } = setup();
+    await start();
+    leave();
+    await comeBack();
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('goes back to the idle wait when you started using the page', async () => {
+    const { start, page, read, reload, leave, comeBack } = setup();
+    await start();
+    leave();
+    await advance(60_000);
+    const reply = holdRead(read);
+    await comeBack();
+    await advance(500);
+    page.dispatch('keydown');
+    read.mockResolvedValue(answer(CHANGED));
+    await reply(answer(CHANGED));
+    expect(reload).not.toHaveBeenCalled();
+
+    await advance(7_000);
+    expect(reload).not.toHaveBeenCalled();
+    await advance(1_500);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('counts the idle wait from when you came back', async () => {
+    const { start, gitlab, reload, draft, leave, comeBack } = setup();
+    await start();
+    const field = draft('draft');
+    leave();
+    gitlab.says = answer(CHANGED);
+    await advance(60_000);
+    await comeBack();
+    field.value = '';
+
+    await advance(7_000);
+    expect(reload).not.toHaveBeenCalled();
+    await advance(1_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('asks again when you come back during a read', async () => {
+    const { start, read, reload, comeBack } = setup();
+    await start();
+    const reply = holdRead(read);
+    await advance(15_000);
+    read.mockResolvedValue(answer(CHANGED));
+    await comeBack();
+
+    await reply(answer(LOADED));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('checks a page the back button brought back, not a page that just loaded', async () => {
+    const { start, page, read } = setup();
+    await start();
+    const show = (persisted: boolean) => {
+      page.events.dispatchEvent(
+        Object.assign(new Event('pageshow'), { persisted }),
+      );
+      return advance(0);
+    };
+
+    await show(false);
+    expect(read).toHaveBeenCalledOnce();
+    await show(true);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
 
-describe('startContentScript after a reload', () => {
-  const marker = (manual: boolean): ReloadMarker => ({
-    url: `${ORIGIN}${MR_PAGE}`,
-    at: Date.now(),
-    manual,
-    reason: 'changed: pipeline',
+describe('moving around GitLab in place', () => {
+  it('starts over on the new page, dropping the answer for the old one', async () => {
+    const { start, page, read, reload, gitlab } = setup();
+    await start();
+    const reply = holdRead(read);
+    await advance(15_000);
+    page.location.href = `${ORIGIN}/g/p/-/merge_requests/2`;
+    gitlab.says = answer(CHANGED);
+
+    await reply(answer(CHANGED));
+    await advance(60_000);
+    expect(read).toHaveBeenCalledWith({
+      pathname: '/g/p/-/merge_requests/2',
+      search: '',
+      fresh: true,
+    });
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it('puts you back where you were', async () => {
-    const { page, start } = setup(MR_PAGE, marker(false));
-    const panel = page.doc.createElement('div');
-    panel.className = 'js-static-panel-inner';
-    page.doc.body.append(panel);
-    scrollable(panel, { scrollHeight: 5_000, clientHeight: 800 });
+  it('keeps watching across the tabs of one merge request', async () => {
+    const { start, page, gitlab, reload } = setup();
+    await start();
+    page.location.href = `${ORIGIN}${MR}/diffs`;
+    gitlab.says = answer(CHANGED);
+
+    await advance(15_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('stays quiet on the other pages', async () => {
+    const { start, page, read } = setup('/g/p/-/pipelines/charts');
+    await start();
+    await advance(60_000);
+    expect(read).not.toHaveBeenCalled();
+
+    page.location.href = `${ORIGIN}/g/p/-/pipelines`;
+    await advance(1_000);
+    expect(read).toHaveBeenCalledOnce();
+  });
+});
+
+describe('when GitLab does not answer', () => {
+  it('leaves the page alone and backs off', async () => {
+    const { start, gitlab, read, reload } = setup();
+    await start();
+    gitlab.says = { kind: 'failed', retryAfterMs: 0 };
+
+    await advance(15_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(29_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    expect(read).toHaveBeenCalledTimes(3);
+
+    gitlab.says = answer(CHANGED);
+    await advance(60_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('reads a background that cannot be reached as a failure', async () => {
+    const { start, read, reload } = setup();
+    await start();
+    read.mockRejectedValueOnce(new Error('message channel closed'));
+    await advance(15_000);
+    await advance(30_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('respects a rate limit, even when you come back', async () => {
+    const { start, gitlab, read, leave, comeBack } = setup();
+    await start();
+    gitlab.says = { kind: 'failed', retryAfterMs: 120_000 };
+    await advance(15_000);
+    leave();
+    await comeBack();
+    await advance(119_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    await advance(1_000);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('when you turn the site off', () => {
+  it('stops, leaving the page as it is', async () => {
+    const { start, gitlab, read, reload, leave, comeBack } = setup();
+    await start();
+    gitlab.says = { kind: 'off' };
+    await advance(15_000);
+    gitlab.says = answer(CHANGED);
+    leave();
+    await comeBack();
+    await advance(60_000);
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(reload).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores an answer that comes in after it was stopped', async () => {
+    const { start, read, reload } = setup();
+    await start();
+    const reply = holdRead(read);
+    await advance(15_000);
+    stop.abort();
+
+    await reply(answer(CHANGED));
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('after a refresh', () => {
+  const leaveNote = (
+    { page }: ReturnType<typeof setup>,
+    note: Record<string, unknown> = {},
+  ) => {
     page.session.setItem(
-      'gl-live-refresh:scroll',
+      NOTE,
       JSON.stringify({
-        url: `${ORIGIN}${MR_PAGE}`,
-        selector: '.js-static-panel-inner',
-        top: 900,
+        key: 'mr:g/p:1:',
+        at: Date.now(),
+        scroll: { selector: null, top: 900 },
+        errorRefreshes: 0,
+        ...note,
       }),
     );
+  };
 
+  it('leaves the resource, the time and the position, and no URL', async () => {
+    const { start, gitlab, page } = setup(`${MR}?private=1`);
     await start();
-    expect(panel.scrollTop).toBe(900);
+    gitlab.says = answer(CHANGED);
+    await advance(15_000);
+
+    expect(JSON.parse(page.session.getItem(NOTE)!)).toEqual({
+      key: 'mr:g/p:1:',
+      at: Date.now(),
+      scroll: { selector: null, top: 0 },
+      errorRefreshes: 0,
+    });
   });
 
-  it('keeps the error-reload cap across its own reloads, re-arms it after yours', async () => {
-    const auto = setup(MR_PAGE, marker(false));
-    auto.page.session.setItem('gl-live-refresh:error-reloads', '{"count":3}');
-    await auto.start();
-    expect(
-      auto.page.session.getItem('gl-live-refresh:error-reloads'),
-    ).not.toBeNull();
+  it('puts you back where you were, even as the pointer moves', async () => {
+    const test = setup();
+    leaveNote(test);
+    const root = test.page.doc.documentElement;
+    scrollable(root, { scrollHeight: 800, clientHeight: 800 });
+    await test.start();
+    test.page.dispatch('pointermove');
+    scrollable(root, { scrollHeight: 5_000, clientHeight: 800 });
 
-    const manual = setup(MR_PAGE, marker(true));
-    manual.page.session.setItem('gl-live-refresh:error-reloads', '{"count":3}');
-    await manual.start();
-    expect(
-      manual.page.session.getItem('gl-live-refresh:error-reloads'),
-    ).toBeNull();
+    await advance(100);
+    expect(root.scrollTop).toBe(900);
+  });
+
+  it('leaves you where you are once you scroll yourself', async () => {
+    const test = setup();
+    leaveNote(test);
+    const root = test.page.doc.documentElement;
+    scrollable(root, { scrollHeight: 800, clientHeight: 800 });
+    await test.start();
+    test.page.dispatch('wheel');
+    scrollable(root, { scrollHeight: 5_000, clientHeight: 800 });
+
+    await advance(10_000);
+    expect(root.scrollTop).toBe(0);
+  });
+
+  it('waits 45 s before the next one', async () => {
+    const test = setup();
+    leaveNote(test);
+    await test.start();
+    test.gitlab.says = answer(CHANGED);
+
+    await advance(44_000);
+    expect(test.reload).not.toHaveBeenCalled();
+    await advance(1_000);
+    expect(test.reload).toHaveBeenCalledOnce();
+  });
+
+  it('retries a page that failed to load, 3 times in a row', async () => {
+    const test = setup();
+    test.alert();
+    await test.start();
+    await advance(8_000);
+    expect(test.reload).toHaveBeenCalledOnce();
+    expect(JSON.parse(test.page.session.getItem(NOTE)!)).toMatchObject({
+      errorRefreshes: 1,
+    });
+
+    const third = setup();
+    leaveNote(third, { errorRefreshes: 3 });
+    third.alert();
+    await third.start();
+    await advance(5 * 60_000);
+    expect(third.reload).not.toHaveBeenCalled();
   });
 });
 
-describe('startContentScript elsewhere on GitLab', () => {
-  it('reloads a page showing "Something went wrong", without asking the background', async () => {
-    const { page, start, sent } = setup('/dashboard/todos');
-    const alert = page.doc.createElement('div');
-    alert.className = 'gl-alert';
-    alert.textContent = 'Something went wrong';
-    page.doc.body.append(onScreen(alert));
+describe('"Something went wrong"', () => {
+  it('stays on screen when it may be about what you just did', async () => {
+    const { start, page, alert, reload } = setup();
     await start();
+    page.dispatch('pointerdown');
+    alert();
 
-    await advance(9_000);
-    expect(sent('reloading')).toEqual([
-      { type: 'reloading', reason: 'error alert', manual: false },
-    ]);
-    expect(sent('check')).toHaveLength(0);
+    await advance(5 * 60_000);
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it('leaves an error alone once you dismiss its banner', async () => {
-    const { page, start, sent, draft, banner } = setup('/dashboard/todos');
-    const alert = page.doc.createElement('div');
-    alert.className = 'gl-alert';
-    alert.textContent = 'Something went wrong';
-    page.doc.body.append(onScreen(alert));
-    const field = draft('draft');
-    await start();
-    await advance(1_500);
-
-    banner()!.querySelector<HTMLElement>('.dismiss')!.click();
-    field.value = '';
-    await advance(30_000);
-    expect(sent('reloading')).toHaveLength(0);
-    expect(sent('acknowledge')).toHaveLength(0);
-  });
-
-  it('introduces the new page when GitLab navigates in place', async () => {
-    const { page, start, sent } = setup();
+  it('never refreshes over a draft either', async () => {
+    const { start, alert, draft, reload } = setup();
+    alert();
+    draft('draft');
     await start();
 
-    page.location.href = `${ORIGIN}${MR_PAGE}/diffs`;
-    page.dispatch('popstate');
-    expect(sent('hello')).toHaveLength(1);
-
-    page.location.href = `${ORIGIN}/g/p/-/pipelines/5`;
-    page.dispatch('popstate');
-    await advance(0);
-    expect(sent('hello')).toHaveLength(2);
-    expect(sent('hello')[1]).toMatchObject({
-      url: `${ORIGIN}/g/p/-/pipelines/5`,
-    });
-    await advance(1_500);
-    expect(sent('check')).toHaveLength(1);
+    await advance(5 * 60_000);
+    expect(reload).not.toHaveBeenCalled();
   });
+});
 
-  it('carries on when the new page cannot be introduced', async () => {
-    const { page, start, send, sent } = setup();
-    await start();
-    send.mockRejectedValueOnce(new Error('gone'));
+it('logs why it waits, once, with nothing about the page', async () => {
+  const { start, gitlab, draft } = setup(`${MR}?secret=1`);
+  const field = draft('secret text');
+  await start();
+  gitlab.says = answer(CHANGED);
+  await advance(30_000);
+  field.value = '';
+  await advance(1_000);
 
-    page.location.href = `${ORIGIN}/g/p/-/pipelines/5`;
-    page.dispatch('popstate');
-    await advance(1_500);
-    expect(sent('check')).toHaveLength(1);
-  });
-
-  it('traces what it does with the debug flag on', async () => {
-    const { page, start, answer, draft } = setup();
-    page.local.setItem('gl-live-refresh:debug', '1');
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const field = draft('draft');
-    await start();
-    answer(urgent());
-    await advance(1_500);
-    field.value = '';
-    await advance(8_000);
-
-    const trace = JSON.parse(
-      page.local.getItem('gl-live-refresh:trace') ?? '[]',
-    ) as string[];
-    expect(trace.map((entry) => entry.split(' ').slice(2).join(' '))).toEqual([
-      `v load ${MR_PAGE}: opened`,
-      'v check: pending pipeline',
-      'v reload waits: unsent text on the page',
-      'v reload waits: you are active',
-      'v reload: changed: pipeline',
-    ]);
-  });
-
-  it('traces checks that found nothing, and failed ones', async () => {
-    const { page, start, answer } = setup();
-    page.local.setItem('gl-live-refresh:debug', '1');
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    await start();
-    await advance(1_500);
-    answer({ failed: true });
-    await advance(15_000);
-
-    const trace = JSON.parse(
-      page.local.getItem('gl-live-refresh:trace') ?? '[]',
-    ) as string[];
-    expect(
-      trace.slice(-2).map((entry) => entry.split(' ').slice(3).join(' ')),
-    ).toEqual(['check: same', 'check: failed']);
-  });
-
-  it('saves where you are as you scroll', async () => {
-    const { page, start } = setup();
-    await start();
-
-    page.dispatch('scroll');
-    await advance(250);
-    expect(page.session.getItem('gl-live-refresh:scroll')).not.toBeNull();
-  });
+  expect(vi.mocked(console.debug).mock.calls).toEqual([
+    ['[gitlab-quiet-refresh]', 'waiting:', 'draft'],
+    ['[gitlab-quiet-refresh]', 'refresh:', 'pipeline'],
+  ]);
 });

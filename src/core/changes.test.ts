@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  absorbUnknowns,
-  changedKeys,
-  describeChanges,
-  isUrgent,
-} from './changes';
+import { absorbUnknowns, changedKeys, isUrgent } from './changes';
 
 describe('changedKeys', () => {
   it('names the keys whose value moved', () => {
@@ -40,22 +35,5 @@ describe('isUrgent', () => {
 
   it('reads anything beyond an edit as urgent', () => {
     expect(isUrgent(['updatedAt', 'comments'])).toBe(true);
-  });
-});
-
-describe('describeChanges', () => {
-  it('names the changes in plain words', () => {
-    expect(describeChanges(['pipeline', 'mergeability'])).toBe(
-      'pipeline, merge status',
-    );
-  });
-
-  it('names edits only when nothing more specific changed', () => {
-    expect(describeChanges(['updatedAt'])).toBe('edits');
-    expect(describeChanges(['comments', 'updatedAt'])).toBe('comments');
-  });
-
-  it('falls back to the key for a change it has no word for', () => {
-    expect(describeChanges(['novel'])).toBe('novel');
   });
 });

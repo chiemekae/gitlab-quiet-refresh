@@ -5,20 +5,6 @@ import type { Fingerprint, FingerprintValue } from './fingerprint';
 // edit-only change waits for the page to sit still.
 const EDIT_KEYS = new Set(['updatedAt']);
 
-const LABELS: Record<string, string> = {
-  state: 'state',
-  commits: 'commits',
-  comments: 'comments',
-  pipeline: 'pipeline',
-  mergeability: 'merge status',
-  approvals: 'approvals',
-  updatedAt: 'edits',
-  status: 'status',
-  jobs: 'jobs',
-  downstream: 'downstream pipelines',
-  pipelines: 'pipelines',
-};
-
 export const isUrgent = (keys: readonly string[]) =>
   keys.some((key) => !EDIT_KEYS.has(key));
 
@@ -40,12 +26,4 @@ export function absorbUnknowns(
       absorbed[key] = value;
   }
   return absorbed;
-}
-
-// `updatedAt` moves with every other change, so it names the change only when
-// nothing more specific did.
-export function describeChanges(keys: readonly string[]): string {
-  const specific =
-    keys.length > 1 ? keys.filter((k) => !EDIT_KEYS.has(k)) : keys;
-  return specific.map((key) => LABELS[key] ?? key).join(', ');
 }

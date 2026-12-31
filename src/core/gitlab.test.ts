@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGitLabClient, GitLabError } from './gitlab';
+import { createGitLabClient, GitLabError, retryAfterMs } from './gitlab';
 
 function clientAnswering(...responses: (Response | Error)[]) {
   const fetch = vi.fn<typeof globalThis.fetch>();
@@ -34,6 +34,24 @@ describe('createGitLabClient', () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('never follows a redirect off the API', async () => {
+    const { client, fetch } = clientAnswering(json({}));
+
+    await client.rest('/projects/1');
+    expect(fetch.mock.calls[0]![1]).toMatchObject({ redirect: 'error' });
+  });
+
+  it('carries how long GitLab asks to be left alone', async () => {
+    const { client } = clientAnswering(
+      new Response('', { status: 429, headers: { 'Retry-After': '30' } }),
+    );
+
+    await expect(client.rest('/projects/1')).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 30_000,
+    });
+  });
+
   it('turns an error status into a GitLabError carrying it', async () => {
     const { client } = clientAnswering(json({}, 404));
 
@@ -42,7 +60,8 @@ describe('createGitLabClient', () => {
     expect(error).toMatchObject({
       status: 404,
       name: 'GitLabError',
-      message: 'GitLab answered 404 to /api/v4/projects/1',
+      message: 'GitLab answered 404', // no path: messages end up in logs
+      retryAfterMs: 0,
     });
   });
 
@@ -58,32 +77,25 @@ describe('createGitLabClient', () => {
     expect(url.searchParams.get('variables')).toBe('{"path":"g/p"}');
   });
 
-  it('raises the first GraphQL error', async () => {
+  it('raises a GraphQL error', async () => {
     const { client } = clientAnswering(
       json({ data: null, errors: [{ message: 'no field' }] }),
     );
 
     await expect(client.graphql('query { x }', {})).rejects.toThrow(
-      'GraphQL: no field',
+      'GraphQL error',
     );
   });
+});
 
+describe('retryAfterMs', () => {
   it.each([
-    [200, true],
-    [401, true],
-    [502, false],
-  ])('reads a %i on /version as GitLab answering: %s', async (status, up) => {
-    const { client, fetch } = clientAnswering(json({}, status));
-
-    await expect(client.answers()).resolves.toBe(up);
-    expect(fetch.mock.calls[0]![0] as string).toBe(
-      'https://gitlab.example.com/api/v4/version',
-    );
-  });
-
-  it('reads a network failure as GitLab not answering', async () => {
-    const { client } = clientAnswering(new TypeError('Failed to fetch'));
-
-    await expect(client.answers()).resolves.toBe(false);
+    [null, 0],
+    ['60', 60_000],
+    ['Thu, 01 Jan 1970 00:01:30 GMT', 60_000],
+    ['Thu, 01 Jan 1970 00:00:10 GMT', 0],
+    ['soon', 0],
+  ])('reads %s as %i ms', (header, ms) => {
+    expect(retryAfterMs(header, 30_000)).toBe(ms);
   });
 });

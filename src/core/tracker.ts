@@ -1,51 +1,34 @@
 import { absorbUnknowns, changedKeys } from './changes';
 import type { Fingerprint } from './fingerprint';
 
-// Plain data, so an extension background can keep it in session storage.
 export interface TrackerState {
-  snapshot: {
-    baseline: Fingerprint; // what the page showed when it loaded
-    latest: Fingerprint;
-  } | null;
+  baseline: Fingerprint; // what GitLab said when the page loaded
+  latest: Fingerprint;
   changed: string[]; // keys that differ from the baseline
-  moved: string[]; // keys that differ from the previous observation
-  lastMoveAt: number;
+  lastMoveAt: number; // last time a value differed from the read before it
 }
 
-export const emptyTracker = (): TrackerState => ({
-  snapshot: null,
-  changed: [],
-  moved: [],
-  lastMoveAt: 0,
-});
-
 export function observe(
-  state: TrackerState,
+  state: TrackerState | null,
   current: Fingerprint,
   now: number,
 ): TrackerState {
-  if (!state.snapshot) {
-    return {
-      ...emptyTracker(),
-      snapshot: { baseline: current, latest: current },
-    };
+  if (!state) {
+    return { baseline: current, latest: current, changed: [], lastMoveAt: 0 };
   }
-  const baseline = absorbUnknowns(state.snapshot.baseline, current);
-  const latest = absorbUnknowns(state.snapshot.latest, current);
-  const moved = changedKeys(latest, current);
+  const baseline = absorbUnknowns(state.baseline, current);
+  const latest = absorbUnknowns(state.latest, current);
+  const moved = changedKeys(latest, current).length > 0;
   return {
-    snapshot: { baseline, latest: current },
+    baseline,
+    // A value unknown this time keeps its last known one.
+    latest: { ...latest, ...known(current) },
     changed: changedKeys(baseline, current),
-    moved,
-    lastMoveAt: moved.length > 0 ? now : state.lastMoveAt,
+    lastMoveAt: moved ? now : state.lastMoveAt,
   };
 }
 
-// You dismissed the banner: what the server shows now is the new normal.
-export function acknowledge(state: TrackerState): TrackerState {
-  const snapshot = state.snapshot && {
-    baseline: state.snapshot.latest,
-    latest: state.snapshot.latest,
-  };
-  return { ...state, snapshot, changed: [], moved: [] };
-}
+const known = (fingerprint: Fingerprint): Fingerprint =>
+  Object.fromEntries(
+    Object.entries(fingerprint).filter(([, value]) => value !== undefined),
+  );

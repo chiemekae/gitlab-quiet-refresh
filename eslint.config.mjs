@@ -6,14 +6,7 @@ import globals from 'globals';
 
 export default defineConfig(
   {
-    ignores: [
-      '.output/',
-      '.wxt/',
-      'dist/',
-      'coverage/',
-      'node_modules/',
-      'docs/',
-    ],
+    ignores: ['.output/', '.wxt/', 'coverage/', 'node_modules/'],
   },
   eslint.configs.recommended,
   tseslint.configs.strictTypeChecked,

@@ -1,20 +1,19 @@
 export class GitLabError extends Error {
   readonly status: number;
+  readonly retryAfterMs: number;
 
-  constructor(status: number, path: string) {
-    super(`GitLab answered ${String(status)} to ${path}`);
+  constructor(status: number, retryAfterMs: number) {
+    super(`GitLab answered ${String(status)}`);
     this.name = 'GitLabError';
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
 export interface GitLabClient {
   rest<T>(path: string): Promise<T>;
-  // GraphQL over GET: read-only, and needs no CSRF token, so a page and an
-  // extension background query the same way.
+  // GraphQL over GET: read-only, and needs no CSRF token.
   graphql<T>(query: string, variables: Record<string, unknown>): Promise<T>;
-  // Any answer below 500 means the server is up: a 401 lands on the sign-in page.
-  answers(): Promise<boolean>;
 }
 
 export interface ClientOptions {
@@ -28,17 +27,30 @@ interface GraphQLBody<T> {
   errors?: { message: string }[];
 }
 
+// Retry-After is a number of seconds or a date.
+export function retryAfterMs(header: string | null, now: number): number {
+  if (header === null) return 0;
+  const seconds = Number(header);
+  const ms = Number.isNaN(seconds) ? Date.parse(header) - now : seconds * 1_000;
+  return Math.max(0, ms || 0);
+}
+
 export function createGitLabClient(options: ClientOptions): GitLabClient {
-  const request = (path: string) =>
-    options.fetch(`${options.origin}${path}`, {
+  async function get<T>(path: string): Promise<T> {
+    const response = await options.fetch(`${options.origin}${path}`, {
       credentials: 'include',
       headers: { Accept: 'application/json' },
+      // The API answers in place. A redirect is a sign-in page, maybe on
+      // another host: following it would take the read off this GitLab.
+      redirect: 'error',
       signal: AbortSignal.timeout(options.timeoutMs),
     });
-
-  async function get<T>(path: string): Promise<T> {
-    const response = await request(path);
-    if (!response.ok) throw new GitLabError(response.status, path);
+    if (!response.ok) {
+      throw new GitLabError(
+        response.status,
+        retryAfterMs(response.headers.get('Retry-After'), Date.now()),
+      );
+    }
     return (await response.json()) as T;
   }
 
@@ -51,17 +63,8 @@ export function createGitLabClient(options: ClientOptions): GitLabClient {
         variables: JSON.stringify(variables),
       });
       const body = await get<GraphQLBody<T>>(`/api/graphql?${params}`);
-      const [error] = body.errors ?? [];
-      if (error) throw new Error(`GraphQL: ${error.message}`);
+      if (body.errors?.length) throw new Error('GraphQL error');
       return body.data;
-    },
-
-    async answers() {
-      try {
-        return (await request('/api/v4/version')).status < 500;
-      } catch {
-        return false;
-      }
     },
   };
 }

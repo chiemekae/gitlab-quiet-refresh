@@ -20,7 +20,6 @@
   "include": [
     ".wxt/wxt.d.ts",
     "src",
-    "scripts",
     "test",
     "vitest.setup.ts",
     "wxt.config.ts",

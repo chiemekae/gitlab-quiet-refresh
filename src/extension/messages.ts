@@ -1,39 +1,18 @@
-import type { PageRef } from '../core/page';
-import type { ReloadMarker } from '../core/session';
+import type { Fingerprint } from '../core/fingerprint';
 
-export type ToBackground =
-  // A page loaded or the page changed in place: the background takes the
-  // baseline and hands back the marker of the reload that brought it here.
-  | {
-      type: 'hello';
-      page: PageRef | null;
-      url: string;
-      visible: boolean;
-      busy: boolean;
-    }
-  // A visible tab asks whether anything changed.
-  | { type: 'check'; arriving: boolean }
-  // The tab went to the background, with or without unsent work on it.
-  | { type: 'away'; busy: boolean }
-  // You dismissed the banner.
-  | { type: 'acknowledge' }
-  // The page is about to reload itself.
-  | { type: 'reloading'; reason: string; manual: boolean };
-
-export interface HelloReply {
-  reload: ReloadMarker | null;
+// The one question a page asks the background. The background works out the
+// GitLab resource itself, so a page can only ask for one of the four kinds.
+export interface ReadRequest {
+  pathname: string;
+  search: string;
+  fresh: boolean; // skip a read another tab just made
 }
 
-export interface CheckReply {
-  changed: string[];
-  lastMoveAt: number;
-  lastAutoReloadAt: number;
-  failed: boolean;
-}
+export type ReadReply =
+  | { kind: 'read'; fingerprint: Fingerprint }
+  | { kind: 'failed'; retryAfterMs: number }
+  | { kind: 'off' }; // this site is not turned on: stop
 
-export const NOTHING_NEW: CheckReply = {
-  changed: [],
-  lastMoveAt: 0,
-  lastAutoReloadAt: 0,
-  failed: false,
-};
+export type Read = (request: ReadRequest) => Promise<ReadReply>;
+
+export const FAILED: ReadReply = { kind: 'failed', retryAfterMs: 0 };

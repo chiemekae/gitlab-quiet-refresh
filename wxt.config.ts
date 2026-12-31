@@ -6,28 +6,18 @@ export default defineConfig({
   imports: false,
   modules: ['@wxt-dev/auto-icons'],
   autoIcons: { baseIconPath: 'assets/icon.svg' },
-  // The sources zip is what Firefox Add-ons reviewers rebuild the add-on from.
-  zip: {
-    includeSources: ['**/*', '.nvmrc'],
-    excludeSources: [
-      'docs/**',
-      '.github/**',
-      'coverage/**',
-      '.vitest/**',
-      'dist/**',
-    ],
-  },
+  zip: { zipSources: false },
   manifest: ({ browser }) => ({
-    name: 'GitLab Live Refresh',
+    name: 'Quiet Refresh for GitLab',
     description:
-      'GitLab merge request, pipeline and job pages that reload themselves when something changes, never while you type.',
-    permissions: ['storage', 'alarms', 'scripting', 'activeTab'],
+      'Refreshes stale GitLab merge request, pipeline and job pages by itself, silently, and never over your work.',
+    permissions: ['scripting', 'activeTab'],
     optional_host_permissions: ['https://*/*'],
-    action: { default_title: 'GitLab Live Refresh' },
+    action: { default_title: 'Quiet Refresh for GitLab' },
     ...(browser === 'firefox' && {
       browser_specific_settings: {
         gecko: {
-          id: 'gitlab-live-refresh@tomycesaille.github.io',
+          id: 'gitlab-quiet-refresh@chiemekae.github.io',
           // the first Firefox that reads data_collection_permissions, an ESR
           strict_min_version: '140.0',
           data_collection_permissions: { required: ['none'] },

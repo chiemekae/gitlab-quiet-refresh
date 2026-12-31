@@ -1,8 +1,6 @@
 .output/
 .wxt/
-dist/
 coverage/
 node_modules/
-docs/
 package-lock.json
 *.md

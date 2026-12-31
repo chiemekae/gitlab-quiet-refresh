@@ -1,16 +1,15 @@
 {
-  "name": "gitlab-live-refresh",
-  "version": "0.1.0",
+  "name": "gitlab-quiet-refresh",
+  "version": "0.2.0",
   "private": true,
-  "description": "GitLab merge request, pipeline and job pages that reload themselves when something changes, never while you type. A browser extension for Chrome and Firefox, and a userscript.",
+  "description": "Refreshes stale GitLab merge request, pipeline and job pages by itself, silently, and never over your work. A browser extension for Chrome and Firefox.",
   "type": "module",
   "scripts": {
     "dev": "wxt",
     "dev:firefox": "wxt -b firefox",
-    "build": "npm run build:chrome && npm run build:firefox && npm run build:userscript",
+    "build": "npm run build:chrome && npm run build:firefox",
     "build:chrome": "wxt build",
     "build:firefox": "wxt build -b firefox",
-    "build:userscript": "node scripts/build-userscript.ts",
     "zip": "wxt zip && wxt zip -b firefox",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -34,17 +33,14 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.6",
-    "@vitest/browser-playwright": "^5.1.1",
     "@vitest/coverage-v8": "^5.1.1",
     "@wxt-dev/auto-icons": "^1.1.2",
-    "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.14.0",
     "husky": "^9.1.7",
     "jsdom": "^31.0.1",
     "lint-staged": "^17.6.1",
-    "playwright": "^1.65.1",
     "prettier": "^3.10.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.73.0",
@@ -53,12 +49,12 @@
   },
   "author": "Joris La Cancellera",
   "license": "MIT",
-  "homepage": "https://tomycesaille.github.io/gitlab-live-refresh/",
+  "homepage": "https://github.com/chiemekae/gitlab-quiet-refresh",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TomyCesaille/gitlab-live-refresh.git"
+    "url": "git+https://github.com/chiemekae/gitlab-quiet-refresh.git"
   },
   "bugs": {
-    "url": "https://github.com/TomyCesaille/gitlab-live-refresh/issues"
+    "url": "https://github.com/chiemekae/gitlab-quiet-refresh/issues"
   }
 }

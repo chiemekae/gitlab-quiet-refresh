@@ -1,73 +1,54 @@
 import { describe, expect, it } from 'vitest';
-import { isReloadDue, nextPollDelay, type ReloadMoment } from './policy';
+import { backoff, isRefreshDue, type Moment } from './policy';
 import { TIMING } from './timing';
 
-const quiet: ReloadMoment = {
-  now: 1_000_000,
-  lastMoveAt: 0,
-  lastAutoReloadAt: 0,
-  hidden: false,
-  arriving: false,
-};
+const NOW = 1_000_000;
+const quiet: Moment = { now: NOW, lastRefreshAt: 0, arriving: false };
+const changes = (changed: string[], lastMoveAt = 0) => ({
+  baseline: {},
+  latest: {},
+  changed,
+  lastMoveAt,
+});
 
-describe('isReloadDue', () => {
+describe('isRefreshDue', () => {
   it('waits for something to change', () => {
-    expect(isReloadDue([], quiet, TIMING)).toBe(false);
+    expect(isRefreshDue(changes([]), quiet, TIMING)).toBe(false);
   });
 
-  it('reloads at once for an urgent change', () => {
-    expect(isReloadDue(['pipeline'], quiet, TIMING)).toBe(true);
+  it('refreshes at once for an urgent change', () => {
+    expect(isRefreshDue(changes(['pipeline'], NOW), quiet, TIMING)).toBe(true);
   });
 
-  it('holds an edit until the page sat still long enough', () => {
-    const justMoved = { ...quiet, lastMoveAt: quiet.now - 10_000 };
-    const settled = { ...quiet, lastMoveAt: quiet.now - 30_000 };
+  it('holds an edit until the page sat still for 30 s', () => {
+    const edited = (ago: number) => changes(['updatedAt'], NOW - ago);
 
-    expect(isReloadDue(['updatedAt'], justMoved, TIMING)).toBe(false);
-    expect(isReloadDue(['updatedAt'], settled, TIMING)).toBe(true);
+    expect(isRefreshDue(edited(29_999), quiet, TIMING)).toBe(false);
+    expect(isRefreshDue(edited(30_000), quiet, TIMING)).toBe(true);
   });
 
-  it('spaces automatic reloads 45 s apart in a visible tab', () => {
-    const recent = { ...quiet, lastAutoReloadAt: quiet.now - 30_000 };
-    const later = { ...quiet, lastAutoReloadAt: quiet.now - 45_000 };
+  it('spaces refreshes 45 s apart', () => {
+    const since = (ms: number) => ({ ...quiet, lastRefreshAt: NOW - ms });
 
-    expect(isReloadDue(['pipeline'], recent, TIMING)).toBe(false);
-    expect(isReloadDue(['pipeline'], later, TIMING)).toBe(true);
+    expect(isRefreshDue(changes(['status']), since(44_999), TIMING)).toBe(
+      false,
+    );
+    expect(isRefreshDue(changes(['status']), since(45_000), TIMING)).toBe(true);
   });
 
-  it('spaces them 3 min apart in a background tab', () => {
-    const recent = {
-      ...quiet,
-      hidden: true,
-      lastAutoReloadAt: quiet.now - 120_000,
-    };
+  it('refreshes when you come back, past the gap and the settle', () => {
+    const arriving = { now: NOW, lastRefreshAt: NOW, arriving: true };
 
-    expect(isReloadDue(['pipeline'], recent, TIMING)).toBe(false);
-    expect(
-      isReloadDue(['pipeline'], { ...recent, lastAutoReloadAt: 0 }, TIMING),
-    ).toBe(true);
-  });
-
-  it('reloads on arrival, past the gap and the settle', () => {
-    const arriving = {
-      ...quiet,
-      arriving: true,
-      lastMoveAt: quiet.now,
-      lastAutoReloadAt: quiet.now,
-    };
-
-    expect(isReloadDue(['updatedAt'], arriving, TIMING)).toBe(true);
+    expect(isRefreshDue(changes(['updatedAt'], NOW), arriving, TIMING)).toBe(
+      true,
+    );
   });
 });
 
-describe('nextPollDelay', () => {
-  it('polls every 15 s in front and every minute in the background', () => {
-    expect(nextPollDelay(false, 0, TIMING)).toBe(15_000);
-    expect(nextPollDelay(true, 0, TIMING)).toBe(60_000);
-  });
-
-  it('backs off while the API fails, up to 5 min', () => {
-    expect(nextPollDelay(false, 2, TIMING)).toBe(60_000);
-    expect(nextPollDelay(false, 10, TIMING)).toBe(300_000);
+describe('backoff', () => {
+  it('doubles while GitLab fails, up to 5 min', () => {
+    expect([1, 2, 10].map((failures) => backoff(failures, TIMING))).toEqual([
+      30_000, 60_000, 300_000,
+    ]);
   });
 });

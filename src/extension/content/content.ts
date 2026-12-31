@@ -1,234 +1,193 @@
-import { describeChanges } from '../../core/changes';
-import { createBanner } from '../../core/dom/banner';
-import {
-  BLOCKER_TEXT,
-  isBusy,
-  reloadBlocker,
-  trackActivity,
-  type Blocker,
-} from '../../core/dom/blockers';
-import { createErrorWatch } from '../../core/dom/error-watch';
-import {
-  captureScroll,
-  persistScroll,
-  restoreScroll,
-  savedScroll,
-  saveScroll,
-} from '../../core/dom/scroll';
-import { createGitLabClient } from '../../core/gitlab';
+import { trackActivity } from '../../core/dom/activity';
+import { trackEdits } from '../../core/dom/edits';
+import { showsErrorAlert } from '../../core/dom/error-alert';
+import { holdReason, type Hold } from '../../core/dom/hold';
+import { captureScroll, restoreScroll } from '../../core/dom/scroll';
 import { detectPage, type PageRef } from '../../core/page';
-import { isReloadDue, nextPollDelay } from '../../core/policy';
-import { rearmErrorReloads } from '../../core/session';
-import { webStore } from '../../core/storage';
+import { backoff, isRefreshDue } from '../../core/policy';
+import { leaveNote, takeNote } from '../../core/refresh-note';
 import { TIMING, type Timing } from '../../core/timing';
-import { createLog } from '../../core/trace';
-import type { CheckReply, HelloReply, ToBackground } from '../messages';
+import { observe, type TrackerState } from '../../core/tracker';
+import { FAILED, type Read, type ReadReply } from '../messages';
 
-export type Send = (message: ToBackground) => Promise<unknown>;
+// What this document knows about the GitLab resource it shows. Navigating in
+// place replaces it, so an answer for the resource before has nowhere to land.
+interface Watch {
+  page: PageRef;
+  tracker: TrackerState | null; // null until the first read
+  failures: number;
+  nextReadAt: number;
+  rateLimitedUntil: number;
+}
 
-const FIRST_CHECK_MS = 1_500;
-
-// The visible tab's side of the extension: it decides when you can take a
-// reload, and asks the background what changed. Background tabs are the
-// background's job, frozen or not.
-export async function startContentScript(
+// Everything that decides a refresh lives here, in the page it refreshes, and
+// goes away with it. The page only ever refreshes itself, while it is visible,
+// right after GitLab answered and with nothing of yours in the way.
+export function startContentScript(
   win: Window,
-  send: Send,
+  read: Read,
+  signal: AbortSignal,
   timing: Timing = TIMING,
-): Promise<void> {
+): void {
   const doc = win.document;
-  const session = webStore(() => win.sessionStorage);
-  const local = webStore(() => win.localStorage);
-  const log = createLog({ local, session, hidden: () => doc.hidden });
-  const client = createGitLabClient({
-    origin: win.location.origin,
-    fetch: (input, init) => win.fetch(input, init),
-    timeoutMs: timing.requestTimeoutMs,
-  });
-  const lastInputAt = trackActivity(win);
+  const stopped = new AbortController();
+  const running = AbortSignal.any([signal, stopped.signal]);
+  const activity = trackActivity(win, running);
+  const edits = trackEdits(doc, running);
 
-  let page: PageRef | null = detectPage(win.location);
-  let reply: CheckReply | null = null;
-  let failures = 0;
-  let lastWhy: Blocker | null = null;
-  let waitingOnUser = false;
-  let arrivedAt = 0;
-  let arrivalPending = false;
-  let running = false;
-  let reloading = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const isOver = () => running.aborted;
 
-  function reload(reason: string, manual = false): void {
-    log('reload:', reason);
-    reloading = true;
-    clearTimeout(timer);
-    saveScroll(session, captureScroll(doc, win.location.href));
-    const go = () => {
-      win.location.reload();
-    };
-    send({ type: 'reloading', reason, manual }).then(go, go);
-  }
+  let watch = watchPage();
+  let arrivedAt: number | null = null;
+  let reading = false;
+  let lastHold: Hold | null = null;
 
-  const blocker = (arriving: boolean) =>
-    reloadBlocker(doc, {
-      lastInputAt: lastInputAt(),
-      now: Date.now(),
-      idleMs: timing.idleMs,
-      arriving,
+  const note = takeNote(win, watch?.page.key, timing.refreshNoteMs);
+  if (note) {
+    restoreScroll(doc, note.scroll, {
+      cancelled: () => isOver() || activity.lastDeliberateAt > 0,
+      timeoutMs: timing.scrollRestoreMs,
     });
+  }
+  const lastRefreshAt = note?.at ?? 0;
+  const errorRefreshes = note?.errorRefreshes ?? 0;
 
-  const banner = createBanner(
-    doc,
-    {
-      onReload: () => {
-        reload('banner button', true);
-      },
-      onDismiss: (mode) => {
-        if (mode?.startsWith('error')) {
-          errors.dismiss();
-          return;
-        }
-        reply = null;
-        void send({ type: 'acknowledge' });
-      },
-    },
-    timing.errorReloadLimit,
-  );
-
-  const errors = createErrorWatch({
-    doc,
-    session,
-    url: () => win.location.href,
-    banner,
-    blocker,
-    answers: () => client.answers(),
-    reload,
-    limit: timing.errorReloadLimit,
-  });
-
-  const due = (current: CheckReply, arriving: boolean) =>
-    isReloadDue(
-      current.changed,
-      {
-        now: Date.now(),
-        lastMoveAt: current.lastMoveAt,
-        lastAutoReloadAt: current.lastAutoReloadAt,
-        hidden: false,
-        arriving,
-      },
-      timing,
-    );
-
-  async function ask(arriving: boolean): Promise<CheckReply> {
-    const answer = (await send({ type: 'check', arriving })) as CheckReply;
-    failures = answer.failed ? failures + 1 : 0;
-    const pending = answer.changed.length
-      ? `pending ${answer.changed.join(',')}`
-      : 'same';
-    log(`check: ${answer.failed ? 'failed' : pending}`);
-    return answer;
+  // No page content, no URL: these lines are safe to paste in a bug report.
+  function log(...parts: string[]): void {
+    console.debug('[gitlab-quiet-refresh]', ...parts);
   }
 
-  async function checkForUpdates(arriving: boolean): Promise<void> {
-    // While a reload waits on you, the last answer stands: the rechecks every
-    // second stay local.
-    if (!reply || !due(reply, arriving)) reply = await ask(arriving);
-    if (!due(reply, arriving)) return;
-    const why = blocker(arriving);
-    if (!why) {
-      reload(`changed: ${reply.changed.join(', ')}`);
+  function watchPage(): Watch | null {
+    const page = detectPage(win.location);
+    return (
+      page && {
+        page,
+        tracker: null,
+        failures: 0,
+        nextReadAt: 0,
+        rateLimitedUntil: 0,
+      }
+    );
+  }
+
+  function currentWatch(): Watch | null {
+    if (detectPage(win.location)?.key !== watch?.page.key) watch = watchPage();
+    return watch;
+  }
+
+  function findHold(): Hold | null {
+    const context = { activity, edits, now: Date.now(), arrivedAt };
+    const hold = holdReason(doc, context, timing);
+    if (hold && hold !== lastHold) log('waiting:', hold);
+    lastHold = hold;
+    return hold;
+  }
+
+  // An alert that shows up after you did something may be about what you did:
+  // that one is yours to read.
+  const failedToLoad = () =>
+    errorRefreshes < timing.errorRefreshLimit &&
+    activity.lastDeliberateAt === 0 &&
+    showsErrorAlert(doc);
+
+  function refresh(page: PageRef, reason: string, isError: boolean): void {
+    log('refresh:', reason);
+    stopped.abort();
+    leaveNote(win, {
+      key: page.key,
+      at: Date.now(),
+      scroll: captureScroll(doc),
+      errorRefreshes: isError ? errorRefreshes + 1 : 0,
+    });
+    win.location.reload();
+  }
+
+  function take(current: Watch, reply: ReadReply, arriving: boolean): void {
+    if (reply.kind === 'off') {
+      log('off');
+      stopped.abort();
       return;
     }
-    waitingOnUser = true;
-    if (why !== lastWhy) log('reload waits:', BLOCKER_TEXT[why]);
-    lastWhy = why;
-    banner.show('updates', {
-      changes: describeChanges(reply.changed),
-      why: BLOCKER_TEXT[why],
-    });
-  }
+    const now = Date.now();
+    if (reply.kind === 'failed') {
+      current.failures += 1;
+      current.nextReadAt = now + backoff(current.failures, timing);
+      current.rateLimitedUntil = now + reply.retryAfterMs;
+      log('read failed');
+      return;
+    }
+    current.failures = 0;
+    current.nextReadAt = now + timing.pollMs;
+    current.tracker = observe(current.tracker, reply.fingerprint, now);
 
-  function schedule(ms: number): void {
-    clearTimeout(timer);
-    if (reloading || doc.hidden) return;
-    timer = setTimeout(() => void tick(), ms);
+    const moment = { now, lastRefreshAt, arriving };
+    const isStale = isRefreshDue(current.tracker, moment, timing);
+    if (!isStale && !failedToLoad()) return;
+    if (doc.hidden || findHold()) {
+      // Ask again as soon as nothing holds the page.
+      current.nextReadAt = 0;
+      return;
+    }
+    const reason = isStale ? current.tracker.changed.join(', ') : 'error alert';
+    refresh(current.page, reason, !isStale);
   }
 
   async function tick(): Promise<void> {
-    if (running) return;
-    running = true;
-    const arriving = arrivalPending;
-    arrivalPending = false;
-    try {
-      waitingOnUser = false;
-      const errorState = await errors.check(arriving);
-      if (errorState === 'waiting') waitingOnUser = true;
-      if (errorState === 'clear' && page) await checkForUpdates(arriving);
-    } finally {
-      running = false;
-      schedule(nextDelay());
-    }
-  }
-
-  function nextDelay(): number {
-    if (arrivalPending) return 0;
-    if (waitingOnUser) return timing.recheckMs;
-    return nextPollDelay(false, failures, timing);
-  }
-
-  async function hello(): Promise<HelloReply> {
-    reply = null;
-    return (await send({
-      type: 'hello',
-      page,
-      url: win.location.href,
-      visible: !doc.hidden,
-      busy: isBusy(doc),
-    })) as HelloReply;
-  }
-
-  const { reload: marker } = await hello();
-  if (!marker || marker.manual) rearmErrorReloads(session);
-  const position = marker && savedScroll(session, win.location.href);
-  if (position) {
-    restoreScroll(doc, position, {
-      lastInputAt,
-      timeoutMs: timing.scrollRestoreMs,
-      log,
-    });
-  }
-  persistScroll(win, session, () => win.location.href);
-  log(
-    `load ${win.location.pathname}: ${marker ? `after reload (${marker.reason})` : 'opened'}`,
-  );
-
-  const arrive = () => {
-    if (doc.hidden || Date.now() - arrivedAt < timing.arrivalDedupeMs) return;
-    arrivedAt = Date.now();
-    arrivalPending = true;
-    log('arrive');
-    schedule(0);
-  };
-  doc.addEventListener('visibilitychange', () => {
-    if (!doc.hidden) {
-      arrive();
+    if (isOver() || doc.hidden || reading) return;
+    const current = currentWatch();
+    if (!current) return;
+    const arrival = arrivedAt;
+    const now = Date.now();
+    if (now < current.rateLimitedUntil) {
+      endArrival();
       return;
     }
-    clearTimeout(timer);
-    void send({ type: 'away', busy: isBusy(doc) });
-  });
-  win.addEventListener('focus', arrive);
-  win.addEventListener('popstate', () => {
-    const next = detectPage(win.location);
-    if (next?.key === page?.key) return;
-    page = next;
-    lastWhy = null;
-    banner.hide();
-    const resume = () => {
-      schedule(FIRST_CHECK_MS);
-    };
-    hello().then(resume, resume);
-  });
+    if (arrival === null && now < current.nextReadAt) return;
+    // The first read says what the page shows, so it does not wait for you.
+    if (current.tracker && findHold()) {
+      endArrival();
+      return;
+    }
 
-  schedule(FIRST_CHECK_MS);
+    const { pathname, search } = win.location;
+    const fresh = arrival !== null || current.tracker === null;
+    reading = true;
+    const reply = await read({ pathname, search, fresh }).catch(() => FAILED);
+    reading = false;
+    if (isOver()) return;
+    // An answer about the resource before has nothing to say about this one.
+    if (currentWatch() === current) take(current, reply, arrival !== null);
+    if (arrivedAt === arrival) endArrival();
+    else void tick();
+  }
+
+  // From here on the usual idle wait applies, counted from when you came back.
+  function endArrival(): void {
+    if (arrivedAt === null) return;
+    activity.lastAt = Math.max(activity.lastAt, arrivedAt);
+    arrivedAt = null;
+  }
+
+  // Coming back fires two or three of these in a row. The last one is the back
+  // button bringing this same document back from the browser's cache.
+  const arrive = () => {
+    if (doc.hidden) return;
+    arrivedAt ??= Date.now();
+    void tick();
+  };
+  doc.addEventListener('visibilitychange', arrive, { signal: running });
+  win.addEventListener('focus', arrive, { signal: running });
+  win.addEventListener(
+    'pageshow',
+    (event) => {
+      if (event.persisted) arrive();
+    },
+    { signal: running },
+  );
+
+  const timer = setInterval(() => void tick(), timing.tickMs);
+  running.addEventListener('abort', () => {
+    clearInterval(timer);
+  });
+  void tick();
 }

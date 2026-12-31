@@ -1,48 +1,36 @@
 import type { browser as wxtBrowser } from 'wxt/browser';
 import { TIMING, type Timing } from '../../core/timing';
-import type { ToBackground } from '../messages';
-import { createBackground } from './background';
-import { syncContentScripts } from './sites';
+import { FAILED, type ReadRequest } from '../messages';
+import { createReader } from './read';
+import { routesOf, siteOf, syncContentScripts } from './sites';
 import { fingerprintSource } from './source';
-import { tabStore } from './tabs';
 
 export type Browser = typeof wxtBrowser;
 
-export const SWEEP_ALARM = 'sweep';
 export const CONTENT_SCRIPT_FILE = '/content-scripts/content.js';
 
-interface Sender {
-  tab?: { id?: number };
-  url?: string;
-}
-
 export function startBackground(browser: Browser, timing: Timing = TIMING) {
-  const log = (...parts: unknown[]) => {
-    console.debug('[gl-live-refresh]', ...parts);
-  };
-  const tabs = tabStore(browser.storage.session);
-  const background = createBackground({
-    tabs,
+  const read = createReader({
     source: fingerprintSource(
       (input, init) => fetch(input, init),
       timing.requestTimeoutMs,
     ),
-    reloadTab: (tabId) => browser.tabs.reload(tabId),
-    timing,
-    log,
+    isOn: (origin) =>
+      browser.permissions.contains({ origins: [siteOf(origin)] }),
+    sharedReadMs: timing.sharedReadMs,
   });
   // One sync at a time: two in a row would register the same script twice.
-  let syncing: Promise<unknown> = Promise.resolve();
+  let syncing: Promise<string[]> = Promise.resolve([]);
   const sync = () => {
     const run = () => syncContentScripts(browser, CONTENT_SCRIPT_FILE);
     syncing = syncing.then(run, run);
     return syncing;
   };
-  // A site you just turned on runs live refresh in its open tabs at once, with
-  // no reload, whether or not the popup is still open to see the grant.
-  const startInOpenTabs = async (origins: string[]) => {
-    if (origins.length === 0) return;
-    const open = await browser.tabs.query({ url: origins });
+  // The registered script waits for the next page load: pages already open get
+  // it here, with no reload.
+  const startInOpenTabs = async (sites: string[]) => {
+    if (sites.length === 0) return;
+    const open = await browser.tabs.query({ url: routesOf(sites) });
     const ids = open.map((tab) => tab.id).filter((id) => id !== undefined);
     // A tab that refuses the script (discarded, an error page) keeps the rest.
     await Promise.allSettled(
@@ -54,46 +42,25 @@ export function startBackground(browser: Browser, timing: Timing = TIMING) {
       ),
     );
   };
-  const setUp = () =>
-    Promise.all([
-      sync(),
-      browser.alarms.create(SWEEP_ALARM, { periodInMinutes: 1 }),
-    ]);
 
   browser.runtime.onMessage.addListener(
     (
       message: unknown,
-      sender: Sender,
+      sender: { url?: string },
       sendResponse: (reply: unknown) => void,
     ) => {
-      const reply = (work: Promise<unknown>) => {
-        work.then(sendResponse, () => {
-          sendResponse(null);
-        });
-        return true;
-      };
-      const tabId = sender.tab?.id;
-      if (tabId === undefined || !sender.url) return false;
-      return reply(
-        background.handle(
-          tabId,
-          new URL(sender.url).origin,
-          message as ToBackground,
-        ),
-      );
+      if (!sender.url) return false;
+      read(sender.url, message as ReadRequest).then(sendResponse, () => {
+        sendResponse(FAILED);
+      });
+      return true;
     },
   );
-  browser.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === SWEEP_ALARM) void background.sweep();
-  });
-  browser.tabs.onRemoved.addListener((tabId) => {
-    void background.forget(tabId);
-  });
   browser.runtime.onInstalled.addListener(() => {
-    void setUp();
+    void sync().then(startInOpenTabs);
   });
   browser.runtime.onStartup.addListener(() => {
-    void setUp();
+    void sync();
   });
   browser.permissions.onAdded.addListener(({ origins = [] }) => {
     void sync().then(() => startInOpenTabs(origins));
@@ -101,5 +68,4 @@ export function startBackground(browser: Browser, timing: Timing = TIMING) {
   browser.permissions.onRemoved.addListener(() => {
     void sync();
   });
-  return background;
 }

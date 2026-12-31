@@ -1,72 +1,59 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeExtensionBrowser } from '../../../test/extension';
-import { fakeGitLab } from '../../../test/page';
-import { CONTENT_SCRIPT_ID } from './sites';
-import { CONTENT_SCRIPT_FILE, startBackground, SWEEP_ALARM } from './start';
+import { CONTENT_SCRIPT_FILE, startBackground } from './start';
 
 const ORIGIN = 'https://gitlab.example.com';
 const SITE = `${ORIGIN}/*`;
-
-beforeEach(() => {
-  vi.spyOn(console, 'debug').mockImplementation(() => undefined);
-});
+const ROUTES = ['merge_requests/*', 'pipelines*', 'jobs/*'].map(
+  (route) => `${ORIGIN}/*/-/${route}`,
+);
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.useRealTimers();
 });
 
 function setup() {
   const { fake, browser } = fakeExtensionBrowser([SITE]);
-  const gitlab = fakeGitLab({
-    '/api/v4/projects/g%2Fp/jobs/3': { id: 3, status: 'running' },
-  });
-  vi.stubGlobal('fetch', gitlab.fetch);
+  const fetch = vi.fn(() =>
+    Promise.resolve(new Response('{"status":"running"}')),
+  );
+  vi.stubGlobal('fetch', fetch);
   startBackground(browser);
-  const message = (body: unknown, sender: unknown) =>
+  const message = (sender: unknown) =>
     new Promise((resolve) => {
-      const kept = fake.runtime.onMessage.fire(body, sender, resolve)[0];
+      const request = { pathname: '/g/p/-/jobs/3', search: '', fresh: true };
+      const kept = fake.runtime.onMessage.fire(request, sender, resolve)[0];
       if (kept === false) resolve('not handled');
     });
-  return { fake, gitlab, message };
+  return { fake, fetch, message };
 }
 
-const fromTab = { tab: { id: 4 }, url: `${ORIGIN}/g/p/-/jobs/3` };
-const hello = {
-  type: 'hello',
-  page: {
-    type: 'job',
-    project: 'g/p',
-    id: '3',
-    filters: null,
-    key: 'job:g/p:3:',
-  },
-  url: `${ORIGIN}/g/p/-/jobs/3`,
-  visible: false,
-  busy: false,
-};
-
 describe('startBackground', () => {
-  it('sets up the sweep and the sites on install and at browser start', async () => {
+  it('sets up the sites on install and at browser start', async () => {
     const { fake } = setup();
 
     for (const event of [fake.runtime.onInstalled, fake.runtime.onStartup]) {
       event.fire();
       await vi.waitFor(() => {
-        expect(fake.scripting.registerContentScripts).toHaveBeenCalled();
+        expect(fake.scripting.registerContentScripts).toHaveBeenCalledWith([
+          expect.objectContaining({
+            matches: ROUTES,
+            js: [CONTENT_SCRIPT_FILE],
+          }),
+        ]);
       });
-      expect(fake.alarms.create).toHaveBeenLastCalledWith(SWEEP_ALARM, {
-        periodInMinutes: 1,
-      });
-      expect(fake.scripting.registerContentScripts).toHaveBeenLastCalledWith([
-        expect.objectContaining({
-          id: CONTENT_SCRIPT_ID,
-          matches: [SITE],
-          js: [CONTENT_SCRIPT_FILE],
-        }),
-      ]);
       fake.scripting.registerContentScripts.mockClear();
     }
+  });
+
+  it('starts again in the open tabs after an update', async () => {
+    const { fake } = setup();
+    fake.tabs.query.mockResolvedValueOnce([{ id: 4 }]);
+
+    fake.runtime.onInstalled.fire();
+    await vi.waitFor(() => {
+      expect(fake.scripting.executeScript).toHaveBeenCalledOnce();
+    });
   });
 
   it('follows the sites you turn on and off', async () => {
@@ -115,7 +102,7 @@ describe('startBackground', () => {
     });
   });
 
-  it('starts live refresh in the open tabs of a site you turn on', async () => {
+  it('starts in the open tabs of a site you turn on', async () => {
     const { fake } = setup();
     fake.tabs.query.mockResolvedValueOnce([{ id: 4 }, {}, { id: 5 }]);
     fake.scripting.executeScript.mockRejectedValueOnce(new Error('discarded'));
@@ -124,7 +111,7 @@ describe('startBackground', () => {
     await vi.waitFor(() => {
       expect(fake.scripting.executeScript).toHaveBeenCalledTimes(2);
     });
-    expect(fake.tabs.query).toHaveBeenCalledWith({ url: [SITE] });
+    expect(fake.tabs.query).toHaveBeenCalledWith({ url: ROUTES });
     expect(fake.scripting.executeScript).toHaveBeenLastCalledWith({
       target: { tabId: 5 },
       files: [CONTENT_SCRIPT_FILE],
@@ -142,56 +129,39 @@ describe('startBackground', () => {
     expect(fake.tabs.query).not.toHaveBeenCalled();
   });
 
-  it('answers a page with the reply of the background', async () => {
-    const { message, gitlab } = setup();
+  it('answers a page with what GitLab says now', async () => {
+    const { message, fetch } = setup();
 
-    await expect(message(hello, fromTab)).resolves.toEqual({ reload: null });
-    expect(gitlab.fetch).toHaveBeenCalledWith(
+    await expect(message({ url: `${ORIGIN}/g/p/-/jobs/3` })).resolves.toEqual({
+      kind: 'read',
+      fingerprint: { status: 'running' },
+    });
+    expect(fetch).toHaveBeenCalledWith(
       `${ORIGIN}/api/v4/projects/g%2Fp/jobs/3`,
       expect.anything(),
     );
   });
 
-  it('answers null when it fails to handle a message', async () => {
-    const { message, fake } = setup();
-    vi.spyOn(fake.storage.session, 'get').mockRejectedValueOnce(
-      new Error('storage'),
-    );
+  it('answers a page on another site with off, asking it nothing', async () => {
+    const { message, fetch } = setup();
 
-    await expect(message(hello, fromTab)).resolves.toBeNull();
+    await expect(
+      message({ url: 'https://other.example.com/g/p/-/jobs/3' }),
+    ).resolves.toEqual({ kind: 'off' });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('leaves messages from outside a tab alone', async () => {
+  it('answers failed when it cannot tell', async () => {
+    const { message, fake } = setup();
+    fake.permissions.contains.mockRejectedValueOnce(new Error('gone'));
+
+    await expect(
+      message({ url: `${ORIGIN}/g/p/-/jobs/3` }),
+    ).resolves.toMatchObject({ kind: 'failed' });
+  });
+
+  it('leaves messages without a page alone', async () => {
     const { message } = setup();
-
-    await expect(message(hello, {})).resolves.toBe('not handled');
-    await expect(message(hello, { tab: { id: 4 } })).resolves.toBe(
-      'not handled',
-    );
-  });
-
-  it('reloads a background tab on the sweep alarm', async () => {
-    vi.useFakeTimers({ now: 10_000_000 });
-    const { message, fake, gitlab } = setup();
-    await message(hello, fromTab);
-    gitlab.answers.set('/api/v4/projects/g%2Fp/jobs/3', { status: 'failed' });
-    vi.setSystemTime(10_060_000);
-
-    fake.alarms.onAlarm.fire({ name: 'other' });
-    fake.alarms.onAlarm.fire({ name: SWEEP_ALARM });
-    await vi.waitFor(() => {
-      expect(fake.tabs.reload).toHaveBeenCalledWith(4);
-    });
-    expect(fake.tabs.reload).toHaveBeenCalledOnce();
-  });
-
-  it('forgets a closed tab', async () => {
-    const { message, fake } = setup();
-    await message(hello, fromTab);
-
-    fake.tabs.onRemoved.fire(4);
-    await vi.waitFor(() => {
-      expect(fake.storage.session.data.size).toBe(0);
-    });
+    await expect(message({})).resolves.toBe('not handled');
   });
 });

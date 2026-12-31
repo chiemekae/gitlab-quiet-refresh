@@ -1,4 +1,4 @@
-export const CONTENT_SCRIPT_ID = 'gitlab-live-refresh';
+export const CONTENT_SCRIPT_ID = 'gitlab-quiet-refresh';
 
 export interface SitesApi {
   permissions: { getAll(): Promise<{ origins?: string[] }> };
@@ -19,8 +19,18 @@ export interface SitesApi {
   };
 }
 
-// Live refresh runs on the sites you turned it on for: the host permissions
-// you granted are the list, and the content script follows it.
+export const siteOf = (origin: string) => `${origin}/*`;
+
+// The pages detectPage() knows, as match patterns.
+const ROUTES = ['/*/-/merge_requests/*', '/*/-/pipelines*', '/*/-/jobs/*'];
+
+export const routesOf = (sites: readonly string[]) =>
+  sites.flatMap((site) =>
+    ROUTES.map((route) => site.replace(/\/\*$/, '') + route),
+  );
+
+// It runs on the sites you turned on: the host permissions you granted are the
+// list, and the content script follows it.
 export async function syncContentScripts(
   api: SitesApi,
   file: string,
@@ -34,11 +44,12 @@ export async function syncContentScripts(
     await api.scripting.registerContentScripts([
       {
         id: CONTENT_SCRIPT_ID,
-        matches: origins,
+        matches: routesOf(origins),
         js: [file],
         runAt: 'document_idle',
-        // registered again at every browser start, the same way in both browsers
-        persistAcrossSessions: false,
+        // Without this, turning the extension off and on again leaves it dead
+        // until the browser restarts.
+        persistAcrossSessions: true,
       },
     ]);
   }

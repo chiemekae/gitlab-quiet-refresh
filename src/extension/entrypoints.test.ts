@@ -3,12 +3,12 @@ import { browser } from 'wxt/browser';
 import background from '../entrypoints/background';
 import content from '../entrypoints/content';
 import { startBackground } from './background/start';
-import { startContentScript, type Send } from './content/content';
+import { startContentScript } from './content/content';
 import { startPopup } from './popup/popup';
 
 vi.mock('./background/start', () => ({ startBackground: vi.fn() }));
 vi.mock('./content/content', () => ({
-  startContentScript: vi.fn(() => Promise.resolve()),
+  startContentScript: vi.fn(),
 }));
 vi.mock('./popup/popup', () => ({ startPopup: vi.fn() }));
 
@@ -32,22 +32,33 @@ describe('the content script entrypoint', () => {
     expect(content.registration).toBe('runtime');
   });
 
-  it('starts in the page and talks to the background', async () => {
+  function start(ctx: { isInvalid: boolean }) {
+    const { signal } = new AbortController();
+    void content.main({ ...ctx, signal } as never);
+    const [win, read, stop] = vi.mocked(startContentScript).mock.calls[0]!;
+    expect(win).toBe(window);
+    expect(stop).toBe(signal);
+    return read;
+  }
+  const request = { pathname: '/g/p/-/jobs/3', search: '', fresh: true };
+
+  it('starts in the page and asks the background', async () => {
+    const reply = { kind: 'failed', retryAfterMs: 0 };
     const sendMessage = vi
       .spyOn(browser.runtime, 'sendMessage')
-      .mockResolvedValue({ reload: null } as never);
+      .mockResolvedValue(reply as never);
 
-    void content.main({} as never);
-    const [win, send] = vi.mocked(startContentScript).mock.calls[0]! as [
-      Window,
-      Send,
-    ];
+    await expect(start({ isInvalid: false })(request)).resolves.toEqual(reply);
+    expect(sendMessage).toHaveBeenCalledWith(request);
+  });
 
-    expect(win).toBe(window);
-    await expect(send({ type: 'acknowledge' })).resolves.toEqual({
-      reload: null,
+  it('is off once its extension was updated or removed', async () => {
+    const sendMessage = vi.spyOn(browser.runtime, 'sendMessage');
+
+    await expect(start({ isInvalid: true })(request)).resolves.toEqual({
+      kind: 'off',
     });
-    expect(sendMessage).toHaveBeenCalledWith({ type: 'acknowledge' });
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
 
