@@ -1,140 +1,154 @@
-<img src="docs/public/favicon.svg" alt="" width="64" height="64">
+<img src="src/assets/icon.svg" alt="" width="64" height="64">
 
-# gitlab-live-refresh
+# Quiet Refresh for GitLab
 
-The reload button for GitLab, pressed for you. Merge request, pipeline and job
-pages reload themselves when something changes, never while you type. A browser
-extension for Chrome and Firefox, and a userscript.
+GitLab pages go stale. A pipeline still reads `running` long after it passed,
+or a merge request misses the comment that just landed. This browser extension
+notices, and refreshes the page for you, silently and never over your work.
 
-[![Chrome Web Store](https://img.shields.io/chrome-web-store/v/ndpjfblhcicehheklmjedjmmpfongaed?logo=googlechrome&logoColor=fff&label=Chrome&color=4285F4)](https://chromewebstore.google.com/detail/gitlab-live-refresh/ndpjfblhcicehheklmjedjmmpfongaed)
-[![Firefox Add-ons](https://img.shields.io/amo/v/gitlab-live-refresh?logo=firefoxbrowser&logoColor=fff&label=Firefox&color=FF7139)](https://addons.mozilla.org/firefox/addon/gitlab-live-refresh/)
-[![userscript](https://img.shields.io/badge/userscript-Violentmonkey-1f75cb)](#or-the-userscript)
-[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=fff)](#)
-[![coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](CONTRIBUTING.md#check-a-change)
-[![license](https://img.shields.io/github/license/TomyCesaille/gitlab-live-refresh)](https://github.com/TomyCesaille/gitlab-live-refresh/blob/main/LICENSE)
-[![CI](https://img.shields.io/github/actions/workflow/status/TomyCesaille/gitlab-live-refresh/ci.yml?branch=main)](https://github.com/TomyCesaille/gitlab-live-refresh/actions/workflows/ci.yml)
+It is a fork of
+[GitLab Live Refresh](https://github.com/TomyCesaille/gitlab-live-refresh) by
+Joris La Cancellera, with a different answer to one question: who may refresh a
+page. See [What differs from the original](#what-differs-from-the-original).
 
-![Two banners in a page's top right corner. Blue: GitLab changed: pipeline, comments. Reload waits: you are typing. Orange: GitLab error on this page. Reload waits: text is selected.](docs/public/banner.png)
+## What it does
 
-[Website](https://tomycesaille.github.io/gitlab-live-refresh/) | [Latest release](https://github.com/TomyCesaille/gitlab-live-refresh/releases/latest)
+It watches merge requests, pipelines, pipeline lists and jobs, on gitlab.com or
+a self-managed GitLab.
 
-## Why
+| Situation | What happens |
+|---|---|
+| The page is on screen, and you have been idle for 8 seconds | It refreshes when something changed, and puts you back where you were scrolled |
+| You are scrolling, clicking or typing | It waits |
+| You have a draft, on screen or collapsed, or an unsaved choice | It waits until you submit or discard it, however long that takes |
+| GitLab is still saving your comment | It waits, so the save is not cut off |
+| Text is selected, or a dialog or menu is open | It waits |
+| The tab is in the background | Nothing happens |
+| You come back to the tab | It checks at once, and refreshes if the page is stale and safe |
+| GitLab is down, limits requests, or signed you out | The page stays as it is, and checks slow down |
 
-GitLab's pages are meant to update themselves. Often they do not: a pipeline
-still reads `running` long after it passed, a merge request misses the comment
-that just landed, and you reload to find out. gitlab-live-refresh asks GitLab
-what changed and reloads the page for you, at a moment that costs you nothing.
+It adds nothing to the page: no banner, no button, no badge.
 
-- **It reloads for what you would reload for:** a pipeline or job status,
-  commits, a comment, approvals, the merge status, the state of the merge
-  request.
-- **Never while you type,** while a draft is on screen, while text is selected or
-  while a menu or dialog is open. It waits until you have been idle for 8
-  seconds, and a banner says what changed and what the reload waits for.
-- **Edits wait for the page to settle.** A bot rewriting its comment three times
-  in a row costs one reload, 30 seconds after the last edit.
-- **Bursts cost one or two reloads.** Automatic reloads are 45 seconds apart, 3
-  minutes in a background tab: a push, its pipeline and the bots' comments do
-  not reload the page five times.
-- **Coming back to a tab reloads it at once** when something changed, before you
-  start reading.
-- **You land where you were.** GitLab scrolls inside a panel that the browser
-  does not restore on reload; gitlab-live-refresh restores it.
-- **"Something went wrong" reloads too,** at most 3 times per page until you
-  reload it yourself.
+## Install it from a file
 
-## Install the extension
+There is no store version.
 
-- **Firefox:** add it from
-  [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/gitlab-live-refresh/).
-  Firefox keeps it up to date.
-- **Chrome:** add it from the
-  [Chrome Web Store](https://chromewebstore.google.com/detail/gitlab-live-refresh/ndpjfblhcicehheklmjedjmmpfongaed).
-  Chrome keeps it up to date.
+### Chrome, Edge and other Chromium browsers
 
-Then open a GitLab page, click the extension's icon and turn live refresh on for
-that site. It asks for that one site's permission, nothing more, starts in that
-site's open tabs at once, and works the same on gitlab.com and on a self-hosted
-instance.
+1. Download `gitlab-quiet-refresh-<version>-chrome.zip` from the
+   [releases](https://github.com/chiemekae/gitlab-quiet-refresh/releases), or
+   [build it](#build-it).
+2. Unzip it into a folder you will keep. The browser runs it from there.
+3. Open `chrome://extensions` and turn on **Developer mode**.
+4. Click **Load unpacked** and pick the folder that holds `manifest.json`.
+5. Open a GitLab page, click the extension's icon, then **Turn on**. The browser
+   asks for access to that one site.
 
-## Or the userscript
+To update, replace the files in the same folder, then click the reload arrow on
+the extension's card in `chrome://extensions`. It never updates itself.
 
-With [Violentmonkey](https://violentmonkey.github.io/) or Tampermonkey installed,
-open
-[gitlab-live-refresh.user.js](https://github.com/TomyCesaille/gitlab-live-refresh/releases/latest/download/gitlab-live-refresh.user.js).
-It runs on the merge request, pipeline and job pages of any GitLab host, with no
-setup, and updates itself from the latest release.
+A company can block unpacked extensions. If **Load unpacked** is missing or
+fails with a policy message, ask your IT team.
 
-## Extension or userscript
+### Firefox
 
-Both make the same decisions; the extension also keeps background tabs current.
+Firefox only keeps extensions that Mozilla signed. You can try this one until
+the next restart: open `about:debugging#/runtime/this-firefox`, choose **Load
+Temporary Add-on**, and pick the Firefox zip.
 
-| | Extension | Userscript |
-|---|---|---|
-| Background tabs | Read every minute by the extension's background worker, and reloaded there when something changed | Caught up the moment you come back: Chrome freezes background tabs, and nothing inside a frozen page runs |
-| Several tabs on one page | One read from GitLab, shared | One read per tab |
-| Where it runs | The sites you turn on, one permission each | Merge request, pipeline and job pages on any host |
-| "Something went wrong" | Any page of those sites | Merge request, pipeline and job pages |
-| Needs | Nothing else | Violentmonkey or Tampermonkey |
+## Turn it off
+
+Click the icon, then **Turn off**. Open pages stop checking within 15 seconds or
+so. They are not reloaded.
+
+## Privacy and permissions
+
+It collects nothing and has no server. It sends read-only requests to the GitLab
+sites you turned on, with your own session, and refuses redirects to anywhere
+else.
+
+| Permission | Why |
+|---|---|
+| Access to a site | Asked for when you turn that site on, never at install. The browser grants the whole host. The extension runs only on the four kinds of page above. |
+| `activeTab` | To see which site you are on when you click the icon |
+| `scripting` | To run on the sites you turned on |
+
+It stores one thing, in the tab's session storage, right before it refreshes a
+page: which merge request, pipeline or job it was, the time, the scroll position
+and an error count. The refreshed page deletes it as it loads.
+
+## What it cannot do
+
+- It compares GitLab with what GitLab said when the page loaded. A page that was
+  already wrong at that moment is only corrected at the next change.
+- It cannot correct GitLab's API when that is stale too.
+- A pipeline page follows its first 100 jobs and its first 100 downstream
+  pipelines. The pipeline list follows the first 20.
+- It recognises drafts from how GitLab builds its pages today. When it cannot
+  tell, it waits.
+
+## See why it waits
+
+Open the browser console on the page and show the **Verbose** level. Each line
+starts with `[gitlab-quiet-refresh]` and gives a reason, such as
+`waiting: draft` or `refresh: pipeline`. The lines carry no URL and no text from
+the page.
+
+## What differs from the original
+
+The [original](https://github.com/TomyCesaille/gitlab-live-refresh/tree/v0.1.0)
+refreshes background tabs from its background worker, by tab number. The worker
+cannot see the page, so in version 0.1.0 it could reload a tab where you were
+drafting, or one that had moved on to another website.
+
+Here, a page can only refresh itself. The worker answers one question, "what
+does GitLab say now?", and knows nothing about tabs. The fork also:
+
+- protects collapsed drafts, drafts that are only an image, and comments that
+  GitLab is still saving
+- waits silently instead of showing a banner
+- leaves background tabs alone until you return
+- runs only on the pages it watches, and drops the `storage` and `alarms`
+  permissions
+- does not retry a "Something went wrong" that may be about something you just
+  did
+- has no userscript, website or store release
 
 ## How it works
 
-Each page has a fingerprint: the few values that would make you reload it.
-gitlab-live-refresh reads it from GitLab's API, as you, with your session, and
-compares it with the fingerprint the page loaded with.
+```
+ page on screen                              background worker        GitLab API
+ ──────────────                              ─────────────────        ──────────
+ loads ───────── what does it look like? ──▶ site turned on? ───────▶ GET, as you
+ idle, every 15 s ─ and now? ──────────────▶ site turned on? ───────▶ GET, as you
+              ◀──────────────────────────── the values
+ changed, and still nothing of yours in the way?
+   yes ─▶ the page refreshes itself
+   no  ─▶ it waits, then asks again
+```
 
-| Page | Fingerprint |
+| Page | What it compares |
 |---|---|
-| Merge request | state, head commit, comment count, head pipeline and its status, merge status, approvals, last update |
-| Pipeline | status, every job and downstream pipeline with its status |
-| Pipeline list | the 20 pipelines it shows, with each stage's status, under the page's filters |
-| Job | status |
+| Merge request | State, head commit, comment count, head pipeline and its status, merge status, approvals, last update |
+| Pipeline | Status, and each job and downstream pipeline with its status |
+| Pipeline list | The first 20 pipelines under the page's filters, with each stage's status |
+| Job | Status |
 
-```
- visible tab                        extension background               GitLab API
- ───────────                        ────────────────────               ──────────
- page loads ─── hello ────────────▶ baseline fingerprint ────────────▶ GET, as you
- every 15 s ─── check ────────────▶ fingerprint now ─────────────────▶
-            ◀── what changed
- idle, no draft, no menu?
-   yes ─▶ reload, back where you were
-   no  ─▶ banner: "Reload waits: you are typing."
+Refreshes are at least 45 seconds apart, except when you come back to a tab. A
+change that is only an edit, such as a bot rewriting its comment, waits until
+the page has been still for 30 seconds.
 
- background tab, frozen or not      every minute: read it ───────────▶
-                                    changed ─▶ reload the tab
-```
+## Build it
 
-The userscript runs the same decisions inside the page, background tabs
-included, until Chrome freezes them.
+You need Node 22.18 or later.
 
-Every request is a read: GraphQL goes over GET, which needs no CSRF token.
-Nothing leaves your browser except those reads to your own GitLab.
-
-## See what it does
-
-On any GitLab page of the site, in the browser console:
-
-```js
-localStorage.setItem('gl-live-refresh:debug', '1')
-// later, every tab of the site in one list, across reloads:
-JSON.parse(localStorage.getItem('gl-live-refresh:trace')).join('\n')
+```bash
+npm ci
+npm run build   # .output/chrome-mv3 and .output/firefox-mv3
+npm run zip     # the same, as zip files
 ```
 
-Each line carries the time, the tab, whether it was visible (`v`) or not (`h`),
-and what happened: `poll: pending pipeline, moved pipeline`,
-`reload waits: you are typing`, `reload: changed: pipeline`, `arrive`.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for the
-layout and the rules the code holds to.
-
-## Privacy
-
-It collects no data: it reads the GitLab sites you turn it on for, from your
-browser, and nothing leaves it. The
-[privacy policy](https://tomycesaille.github.io/gitlab-live-refresh/privacy/)
-has the details.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to change it.
 
 ## License
 
