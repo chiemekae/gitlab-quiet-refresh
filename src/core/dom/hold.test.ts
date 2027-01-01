@@ -184,6 +184,127 @@ describe('holdReason', () => {
     });
   });
 
+  // In file-by-file view GitLab takes the editor down with the file, keeps the
+  // text in memory, and puts it back with the file. A refresh would lose it.
+  describe('for a comment whose editor GitLab took down', () => {
+    const NOTE_FORM =
+      '<form class="common-note-form"><textarea></textarea><button></button></form>';
+    const settle = async () => {
+      await Promise.resolve(); // DOM changes are reported in a microtask
+      wait(TIMING.submitSettleMs);
+      return hold();
+    };
+    const show = (html: string) => {
+      render(`<main>${html}</main><a>Next</a><div role="dialog"><i></i></div>`);
+      onScreen(field('textarea'));
+    };
+    const swap = (html: string) => {
+      $('main').innerHTML = html;
+    };
+
+    beforeEach(() => {
+      show(NOTE_FORM);
+      type(field('textarea'), 'inline comment');
+    });
+
+    it('holds after you switch to another file', async () => {
+      fire($('a'), 'pointerdown');
+      swap('another file');
+      expect(await settle()).toBe('draft');
+
+      wait(60 * 60_000);
+      expect(hold()).toBe('draft');
+    });
+
+    it('holds after you switch with a shortcut', async () => {
+      fire(document, 'keydown');
+      swap('another file');
+      expect(await settle()).toBe('draft');
+    });
+
+    it('holds for a rich text comment, which empties as it goes', async () => {
+      show(
+        '<form class="common-note-form"><textarea></textarea><div contenteditable="true"></div></form>',
+      );
+      const editor = $('[contenteditable]');
+      editor.textContent = 'inline comment';
+      fire(editor, 'input');
+      fire($('a'), 'pointerdown');
+      editor.textContent = '';
+      swap('another file');
+      expect(await settle()).toBe('draft');
+    });
+
+    it('holds for text you did not type: a pasted image, a restored draft', async () => {
+      show(
+        '<form class="common-note-form"><textarea></textarea><div contenteditable="true"><img></div></form>',
+      );
+      onScreen($('[contenteditable]'));
+      fire($('a'), 'pointerdown');
+      swap('another file');
+      expect(await settle()).toBe('draft');
+    });
+
+    it('follows the draft back into its editor, and lets go once you clear it', async () => {
+      fire($('a'), 'pointerdown');
+      swap('another file');
+      await settle();
+      swap(NOTE_FORM);
+      field('textarea').value = 'inline comment';
+      onScreen(field('textarea'));
+      await Promise.resolve();
+      expect(hold()).toBe('draft');
+
+      field('textarea').value = '';
+      expect(hold()).toBe('saving');
+      expect(await settle()).toBeNull();
+    });
+
+    it('follows the draft into the other editor when you switch modes', async () => {
+      fire($('button'), 'pointerdown');
+      field('textarea').remove();
+      await Promise.resolve();
+      expect(hold()).toBe('draft'); // the other editor is still loading
+
+      $('form').insertAdjacentHTML(
+        'afterbegin',
+        '<div contenteditable="true">inline comment, rendered</div>',
+      );
+      await Promise.resolve();
+      fire($('a'), 'pointerdown');
+      swap('another file');
+      expect(await settle()).toBe('draft');
+    });
+
+    it('lets go when you close the editor yourself', async () => {
+      fire($('button'), 'pointerdown');
+      swap('the comment, posted');
+      expect(await settle()).toBeNull();
+    });
+
+    it('lets go when you confirm that you discard it', async () => {
+      fire($('button'), 'pointerdown');
+      fire($('i'), 'pointerdown');
+      swap('no editor');
+      expect(await settle()).toBeNull();
+    });
+
+    it('lets go when GitLab was saving it as you moved on', async () => {
+      fire($('button'), 'pointerdown');
+      field('textarea').disabled = true;
+      fire($('a'), 'pointerdown');
+      swap('another file');
+      expect(await settle()).toBeNull();
+    });
+
+    it('lets go of an edit that changed nothing', async () => {
+      field('textarea').value = '';
+      fire($('a'), 'pointerdown');
+      swap('another file');
+      expect(await settle()).toBeNull();
+    });
+  });
+
   describe('while GitLab saves', () => {
     it('holds for 15 s after your text left its field, even as you come back', () => {
       render('<textarea></textarea>');

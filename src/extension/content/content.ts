@@ -133,9 +133,12 @@ export function startContentScript(
   }
 
   async function tick(): Promise<void> {
-    if (isOver() || doc.hidden || reading) return;
+    if (isOver() || reading) return;
     const current = currentWatch();
     if (!current) return;
+    // A tab opened in the background still needs its first read: without it,
+    // what changes before your first visit goes unseen.
+    if (doc.hidden && current.tracker) return;
     const arrival = arrivedAt;
     const now = Date.now();
     if (now < current.rateLimitedUntil) {

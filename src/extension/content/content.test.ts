@@ -203,6 +203,53 @@ describe('a page you are looking at', () => {
   });
 });
 
+describe('a tab opened in the background', () => {
+  it('reads what it shows as it loads, then nothing until you look', async () => {
+    const { start, page, read } = setup();
+    page.setHidden(true);
+    await start();
+    await advance(60 * 60_000);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes on your first visit when it went stale before', async () => {
+    const { start, page, gitlab, reload, comeBack } = setup();
+    page.setHidden(true);
+    await start();
+    gitlab.says = answer(CHANGED);
+    await advance(20_000);
+    expect(reload).not.toHaveBeenCalled();
+
+    await comeBack();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('keeps trying for that first read, backing off', async () => {
+    const { start, page, gitlab, read } = setup();
+    page.setHidden(true);
+    gitlab.says = { kind: 'failed', retryAfterMs: 0 };
+    await start();
+    await advance(29_000);
+    expect(read).toHaveBeenCalledOnce();
+
+    gitlab.says = answer(LOADED);
+    await advance(60 * 60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a page that failed to load for when you look', async () => {
+    const { start, page, alert, reload, comeBack } = setup();
+    alert();
+    page.setHidden(true);
+    await start();
+    await advance(60_000);
+    expect(reload).not.toHaveBeenCalled();
+
+    await comeBack();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+});
+
 describe('a tab in the background', () => {
   it('asks nothing and never refreshes while you are away', async () => {
     const { start, gitlab, read, reload, leave } = setup();
