@@ -6,6 +6,13 @@ User-facing changes, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
+### Fixed
+
+- An unsent inline comment keeps holding a refresh when you write the same text
+  in a comment on another file, even for a moment, and then clear that one.
+
 ## [0.2.1] - 2026-12-31
 
 ### Fixed
