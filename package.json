@@ -1,6 +1,6 @@
 {
   "name": "gitlab-quiet-refresh",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Refreshes stale GitLab merge request, pipeline and job pages by itself, silently, and never over your work. A browser extension for Chrome and Firefox.",
   "type": "module",

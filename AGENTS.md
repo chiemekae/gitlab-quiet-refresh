@@ -30,6 +30,9 @@ what it does. This file says how the code is laid out and the rules it holds to.
 - **One way to a refresh.** Every refresh, errors and arrival included, follows
   an answer from GitLab, and checks `holdReason()` after it with no `await` in
   between.
+- **The first read is the page.** What GitLab says as the page loads is what
+  later answers are compared with, so it waits for nothing, a hidden tab
+  included. Every later read needs a visible page.
 - **When in doubt, hold.** A refresh that comes late costs little. A lost
   comment does not come back. A pause in typing or a lost focus is never
   permission.
@@ -56,6 +59,11 @@ Checked on GitLab 19.7. Look again when a hold misbehaves.
   space. A draft can be an image with no text.
 - Submitting a comment empties the box at once, while the request is out. The
   text comes back if it fails. Meanwhile the comment shows as `.being-posted`.
+- In file-by-file view, switching files takes an open inline editor down. GitLab
+  deletes its autosaved copy, keeps the text in memory, and restores it when you
+  return to the file. Submitting locks the editor before it goes, and discarding
+  goes through a dialog. `edits.ts` tells them apart that way.
+- A rich text editor empties itself as it is removed.
 - After a submit from the keyboard, the empty box keeps the focus.
 - "Viewed" and task list checkboxes save on the spot. The ones in the merge box
   do not.

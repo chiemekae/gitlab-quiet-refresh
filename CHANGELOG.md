@@ -6,6 +6,15 @@ User-facing changes, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
+### Fixed
+
+- An unsent inline comment holds a refresh after you switch to another file in
+  file-by-file view. GitLab keeps it in memory only, and a refresh lost it.
+- A tab opened in the background refreshes on your first visit when something
+  changed before it. It went unnoticed until the next change.
+
 ## [0.2.0] - 2026-12-31
 
 The first release of the fork. It starts from

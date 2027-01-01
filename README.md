@@ -20,10 +20,10 @@ a self-managed GitLab.
 |---|---|
 | The page is on screen, and you have been idle for 8 seconds | It refreshes when something changed, and puts you back where you were scrolled |
 | You are scrolling, clicking or typing | It waits |
-| You have a draft, on screen or collapsed, or an unsaved choice | It waits until you submit or discard it, however long that takes |
+| You have a draft, on screen or not, or an unsaved choice | It waits until you submit or discard it, however long that takes |
 | GitLab is still saving your comment | It waits, so the save is not cut off |
 | Text is selected, or a dialog or menu is open | It waits |
-| The tab is in the background | Nothing happens |
+| The tab is in the background | Nothing happens. A tab you open in the background is checked once as it loads, so that your first visit can tell what changed. |
 | You come back to the tab | It checks at once, and refreshes if the page is stale and safe |
 | GitLab is down, limits requests, or signed you out | The page stays as it is, and checks slow down |
 
@@ -80,7 +80,9 @@ and an error count. The refreshed page deletes it as it loads.
 ## What it cannot do
 
 - It compares GitLab with what GitLab said when the page loaded. A page that was
-  already wrong at that moment is only corrected at the next change.
+  already wrong at that moment is only corrected at the next change. The same
+  goes for pages that were open before you turned the site on or updated the
+  extension: reload those once yourself.
 - It cannot correct GitLab's API when that is stale too.
 - A pipeline page follows its first 100 jobs and its first 100 downstream
   pipelines. The pipeline list follows the first 20.
@@ -104,8 +106,8 @@ drafting, or one that had moved on to another website.
 Here, a page can only refresh itself. The worker answers one question, "what
 does GitLab say now?", and knows nothing about tabs. The fork also:
 
-- protects collapsed drafts, drafts that are only an image, and comments that
-  GitLab is still saving
+- protects drafts you cannot see right now, drafts that are only an image, and
+  comments that GitLab is still saving
 - waits silently instead of showing a banner
 - leaves background tabs alone until you return
 - runs only on the pages it watches, and drops the `storage` and `alarms`
