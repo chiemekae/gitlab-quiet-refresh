@@ -63,6 +63,9 @@ Checked on GitLab 19.7. Look again when a hold misbehaves.
   deletes its autosaved copy, keeps the text in memory, and restores it when you
   return to the file. Submitting locks the editor before it goes, and discarding
   goes through a dialog. `edits.ts` tells them apart that way.
+- A draft keeps its file (`diff-file[id]`) for life, but not its thread id:
+  changing the lines it covers gives it a new one. Text alone never tells two
+  drafts apart.
 - A rich text editor empties itself as it is removed.
 - After a submit from the keyboard, the empty box keeps the focus.
 - "Viewed" and task list checkboxes save on the spot. The ones in the merge box

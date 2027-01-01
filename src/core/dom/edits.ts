@@ -12,6 +12,7 @@ export interface Edits {
 interface Edit {
   value: string; // the last one seen: a rich text editor empties as it goes
   noteForm: Element | null;
+  home: string | null;
   isStranded: boolean; // its editor is gone, and you did not close it
 }
 
@@ -22,6 +23,13 @@ const TEXT_AREAS = `textarea, ${EDITABLE}`;
 // GitLab locks an editor while it saves what is in it.
 const isLocked = (field: Element) =>
   field.matches(':disabled, [contenteditable="false"]');
+
+// What a comment belongs to: its file, or its thread outside a diff. A draft can
+// move to other lines, but never leaves its file.
+const homeOf = (field: Element) =>
+  field.closest('diff-file[id], .diff-file[id]')?.id ??
+  field.closest('[data-discussion-id]')?.getAttribute('data-discussion-id') ??
+  null;
 
 const textFieldsIn = (root: ParentNode) =>
   [...root.querySelectorAll(TEXT_AREAS)].filter(
@@ -50,6 +58,7 @@ export function trackEdits(doc: Document, signal: AbortSignal): Edits {
     edits.set(field, {
       value: fieldValue(field),
       noteForm: field.closest(NOTE_FORM),
+      home: homeOf(field),
       isStranded: false,
     });
   };
@@ -68,13 +77,17 @@ export function trackEdits(doc: Document, signal: AbortSignal): Edits {
       (lastTouched !== noteForm && !lastTouched?.matches(DIALOG)));
 
   // Where a stranded text shows up again: in the same form when you switch
-  // between rich and plain text, or anywhere when GitLab restores it.
-  const findAgain = ({ noteForm, value }: Edit) => {
+  // between rich and plain text, or in the same file or thread when GitLab
+  // restores it. The same text anywhere else is another comment.
+  const findAgain = ({ noteForm, home, value }: Edit) => {
     const [other] = noteForm?.isConnected ? textFieldsIn(noteForm) : [];
     return (
       other ??
       textFieldsIn(doc).find(
-        (field) => fieldValue(field) === value && isVisible(field),
+        (field) =>
+          fieldValue(field) === value &&
+          homeOf(field) === home &&
+          isVisible(field),
       )
     );
   };

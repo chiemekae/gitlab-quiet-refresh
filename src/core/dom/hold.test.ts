@@ -260,6 +260,88 @@ describe('holdReason', () => {
       expect(await settle()).toBeNull();
     });
 
+    describe('in a file or a thread', () => {
+      beforeEach(() => {
+        type(field('textarea'), ''); // start without the draft above
+        hold();
+      });
+
+      const file = (id: string) =>
+        `<diff-file id="${id}">${NOTE_FORM}</diff-file>`;
+      const thread = (id: string) =>
+        `<div data-discussion-id="${id}">${NOTE_FORM}</div>`;
+      const TEXT = 'inline comment';
+      const write = (text: string) => {
+        fire(field('textarea'), 'keydown');
+        type(field('textarea'), text);
+      };
+      const leaveFor = async (html: string) => {
+        fire($('a'), 'pointerdown');
+        swap(html);
+        onScreen(field('textarea'));
+        await Promise.resolve();
+      };
+      // GitLab fills a restored editor before it puts it on the page.
+      const restored = (html: string) =>
+        html.replaceAll('<textarea>', `<textarea>${TEXT}`);
+
+      it.each([
+        ['file', file],
+        ['thread', thread],
+      ])(
+        'keeps the draft when you clear one with the same text in another %s',
+        async (_, place) => {
+          show(place('a'));
+          write(TEXT);
+          await leaveFor(place('b'));
+
+          write(TEXT); // the same for a moment
+          write(`${TEXT}, and more`);
+          write('');
+          expect(await settle()).toBe('draft');
+
+          await leaveFor(restored(place('a')));
+          expect(hold()).toBe('draft');
+          write('');
+          hold();
+          expect(await settle()).toBeNull();
+        },
+      );
+
+      it('keeps two drafts with the same text in two files', async () => {
+        show(file('a'));
+        write(TEXT);
+        await leaveFor(file('b'));
+        write(TEXT);
+        await leaveFor(restored(file('a')));
+        write('');
+        hold();
+        expect(await settle()).toBe('draft');
+
+        await leaveFor(restored(file('b')));
+        write('');
+        hold();
+        expect(await settle()).toBeNull();
+      });
+
+      it('follows the draft to other lines of its file', async () => {
+        const at = (line: string, form: string) =>
+          `<diff-file id="a"><div data-discussion-id="${line}">${form}</div></diff-file>`;
+        show(at('7', NOTE_FORM));
+        type(field('textarea'), 'inline comment');
+        fire($('a'), 'pointerdown');
+        swap(
+          at('9', NOTE_FORM.replace('<textarea>', '<textarea>inline comment')),
+        );
+        onScreen(field('textarea'));
+        expect(hold()).toBe('draft');
+
+        field('textarea').value = '';
+        hold();
+        expect(await settle()).toBeNull();
+      });
+    });
+
     it('follows the draft into the other editor when you switch modes', async () => {
       fire($('button'), 'pointerdown');
       field('textarea').remove();
